@@ -1,0 +1,91 @@
+/// What sync has to wait for without the worker: the Keychain, which may show a dialog of macOS, and the two requests that somebody
+/// gives by hand. One thing at a time, on a thread of its own, so that the window never waits. It knows nothing of the page: what an
+/// answer means is up to sync/runner.blood.
+namespace zonu.sync
+
+pub enum Job {
+    /// Load the library.
+    Load
+    Read
+    Keep { secret: [u8; 16] }
+    Forget
+    /// See what is under a number, without keeping or sending anything.
+    Look { secret: [u8; 16] }
+    /// Delete the book on the server.
+    Erase { secret: [u8; 16] }
+}
+
+@derive(Copy)
+pub enum Done {
+    Loaded { ok: bool }
+    Read { stored: Stored }
+    Kept { ok: bool }
+    Forgot { ok: bool }
+    Looked { news: zonu.sync.seam.News }
+    Erased { ok: bool }
+}
+
+/// Until `jobs` is closed. `lib` is the library, or nothing for the one in the app.
+pub fn keep_house(lib: str, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>) needs { Shim, Keyring, Vault, Line, Bell, std.sys.Clock } {
+    while (try jobs.recv()) is .Ok(job) {
+        let out: Done = match job {
+            .Load => .Loaded { ok: if lib.is_empty() { Shim.load_own(zonu.BUILD) == 1 } else { is_loaded(lib) } }
+            .Read => .Read { stored: Keyring.read() }
+            .Keep { secret } => .Kept { ok: Keyring.keep(secret) }
+            .Forget => .Forgot { ok: Keyring.forget() }
+            .Look { secret } => .Looked { news: peek(secret) }
+            .Erase { secret } => .Erased { ok: erase(secret) }
+        }
+        let _ = done.send(out)
+        Bell.ring()
+    }
+}
+
+/// Nobody waits longer than this for a number to be looked up.
+const PEEK_NS: u64 = 60_000_000_000
+
+/// Joins with an empty book in memory, up to where this device would send something for the first time.
+fn peek(secret: [u8; 16]) -> zonu.sync.seam.News needs { Vault, Line, std.sys.Clock } {
+    provide { Nowhere } {
+        let engine = Engine.open(secret) catch { NoVault { .. } => return .Unasked { step: .Trouble } }
+        let (book, until) = (zonu.Book.new(), std.sys.Clock.now() + PEEK_NS)
+        Line.halt(false)
+        while std.sys.Clock.now() < until {
+            let ask = engine.ask(book)
+            let .Some(one) = move ask else { return .Unasked { step: .Trouble } }
+            let answer = Line.send(one, engine.keys.signer)
+            let now = moment()
+            let step = engine.take(mut book, answer, now.wall_ms, now.minute)
+            if engine.replica.joined {
+                if engine.replica.epoch == NONE { return .Nothing }
+                return .Found { todos: book.todos.len() - examples(book).len() }
+            }
+            if !(step is .On) { return .Unasked { step } }
+        }
+    }
+    .Unasked { step: .Later { status: 0, wait_s: 0 } }
+}
+
+/// Whether the book is gone, also if that had happened before.
+fn erase(secret: [u8; 16]) -> bool needs { Vault, Line } {
+    let keys = Keys.of(secret) catch { NoVault { .. } => return false }
+    Line.halt(false)
+    let answer = Line.send(Engine.farewell(), keys.signer)
+    answer.status == 204 || answer.status == 410 && answer.body == keys.book
+}
+
+/// Keeps nothing.
+layer Nowhere: Shelf {
+    fn text(_book: zonu.Book) -> str { "" }
+    fn plan(_data: [u8]) fails { std.sys.IoError } {}
+    fn keep(_text: str) fails { std.sys.IoError } {}
+    fn commit() fails { std.sys.IoError } {}
+    fn drop_plan() {}
+    fn set_aside(_book: zonu.Book) fails { std.sys.IoError } {}
+    fn flush() fails { std.sys.IoError } {}
+    fn mark() -> Option<str> { .None }
+    fn seal() -> Vec<u8> { [] }
+    fn read() -> Option<Vec<u8>> { .None }
+    fn read_plan() -> Option<Vec<u8>> { .None }
+    fn write(_data: [u8]) fails { std.sys.IoError } {}
+}

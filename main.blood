@@ -67,19 +67,21 @@ pub fn main() -> u8 {
         zonu.front.Front,
         zonu.remind.Notify,
         // zonu.events.Events,
+        // None of these loads anything as long as Zonu doesn't sync.
+        zonu.sync.Shim, zonu.sync.PairShim, zonu.sync.Pairing, zonu.sync.Apple,
     } {
         let input = std.sync.Channel.new<zonu.updates.Request>(0)
         defer std.sync.Channel.release(move input)
         let out = std.sync.Channel.new<zonu.updates.Reply>(0)
         defer std.sync.Channel.release(move out)
-        if zonu.UPDATE_KEY.is_empty() { return run(input, out) }
+        if zonu.UPDATE_KEY.is_empty() { return with_sync(input, out) }
         if zonu.updates.Up.begin() < 0 { return 1 }
         let paths = zonu.updates.paths()
         let done = std.sync.Channel.new<bool>(1)
         defer std.sync.Channel.release(move done)
         scope {
             let worker = fork { let _ = done.try_send(zonu.updates.work(paths, input, out)) }
-            let code = run(input, out)
+            let code = with_sync(input, out)
             // Home.leave has now released the book. Give a blocked system call at most two seconds.
             zonu.updates.Up.cancel(std.u64.MAX)
             input.close()
@@ -95,7 +97,48 @@ pub fn main() -> u8 {
     }
 }
 
-fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu.updates.Reply>) -> u8 needs {
+/// The line from another thread of sync back into the main loop.
+layer Waker: zonu.sync.Bell needs { zonu.previews.Lens } {
+    fn ring() { zonu.previews.Lens.wake() }
+}
+
+/// With sync, its two threads run beside the window. Otherwise there are none.
+fn with_sync(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu.updates.Reply>) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.MacUnsafeHost,
+    zonu.wall.Metal, ui.desktop.Host, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone,
+    zonu.restore.Dialog, zonu.link.Mac, std.sys.Random, zonu.access.Mac, zonu.updates.Up, zonu.script.Script, zonu.services.Services,
+    zonu.share.Share, zonu.front.Front, zonu.remind.Notify, zonu.sync.Shim, zonu.sync.Pair, zonu.sync.Vault,
+} {
+    let pipes = zonu.sync.pipes()
+    defer zonu.sync.release(move pipes)
+    let lanes = zonu.sync.lanes(pipes)
+    let dir = zonu.store.folder(zonu.CHANNEL)
+    let .Some(way) = zonu.sync.way(dir) else { return run(input, out, lanes, false) }
+    let closed: Vec<str> = if zonu.CHANNEL is .Nightly { zonu.store.closed() } else { [] }
+    let over = std.sync.Channel.new<bool>(1)
+    defer std.sync.Channel.release(move over)
+    scope {
+        let keeper = fork {
+            provide { zonu.sync.Keychain(way.service), zonu.sync.Remote(way.server), Waker } { zonu.sync.keep_house(way.lib, pipes.0, pipes.1) }
+            let _ = over.try_send(true)
+        }
+        let worker = fork {
+            provide { zonu.sync.Remote(way.server), zonu.sync.Stream(way.server), Waker } {
+                zonu.sync.work(dir, closed, pipes.2, pipes.3, pipes.4, pipes.5)
+            }
+        }
+        let code = run(input, out, lanes, true)
+        lanes.close()
+        zonu.sync.Shim.halt(1)
+        // Everything is saved, and the book is free. A dialog of the Keychain that nobody answers doesn't keep Zonu open.
+        if over.recv_timeout(2_000_000_000).is_err() { zonu.updates.Up.end(if code == 1 { 1 } else { 0 }) }
+        keeper.join_ok()
+        worker.join_ok()
+        code
+    }
+}
+
+fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu.updates.Reply>, lanes: zonu.sync.Lanes, syncs: bool) -> u8 needs {
     std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.MacUnsafeHost,
     zonu.wall.Metal, ui.desktop.Host, zonu.host.Mac, zonu.handout.Paper, zonu.previews.Lens, zonu.drops.Zone,
     zonu.restore.Dialog, zonu.link.Mac, std.sys.Random, zonu.access.Mac, zonu.updates.Up,
@@ -107,6 +150,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
     zonu.front.Front,
     zonu.remind.Notify,
     // zonu.events.Events,
+    zonu.sync.Pair, zonu.sync.Vault,
 } {
     let jobs = std.sync.Channel.new<zonu.previews.Job>(1)
     defer std.sync.Channel.release(move jobs)
@@ -130,6 +174,14 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         let writable = true
         let recovery = ""
         let had_book = std.sys.Fs.exists(zonu.store.file(dir)) ?? false
+        // Before the first look at the file, as what Zonu changes from here on is no surprise to sync.
+        let sync = zonu.sync.Runner.new(dir, syncs, if syncs { zonu.sync.sealed(dir) } else { .None })
+        let pages = zonu.sync.desk.Desk.new()
+        // Whether the window with the settings is another one than the page of sync knows.
+        let other = true
+        let fronted = false
+        // Sync has stopped because Zonu was about to quit.
+        let halted = false
         let book = match home.load(lang, today, minute) {
             .Book { book } => book
             .Repaired { book } => {
@@ -269,6 +321,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     sh.every("quick-undo-${q.seq}", zonu.UNDO_TIME, .ToastGone { seq: q.seq })
                 }
                 if retry.at is .Some(at) { sh.at("save", at, .Tick) }
+                if pages.due(a) is .Some(at) { sh.at("sync", at, .Tick) }
                 if a.carry is .Some(_) || a.drag is .Some(_) { sh.every("creep", std.time.millis(16), .Creep) }
             },
             { win, first, mut a, mut w, mut v =>
@@ -280,6 +333,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     .Settings => {
                         if first {
                             a.want_settings = false
+                            other = true
                             if origin is .Some((x, y)) { let _ = w.set_panel_origin(x, y) }
                         }
                         zonu.dock.settings(mut w, mut a, first)
@@ -614,6 +668,42 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             if desk.is_waiting() { r.wake_now() }
             zonu.previews.turn(mut r, .Main, mut a, mut busy, jobs, made)
             let leaving = r.quit_requested()
+            if sync.live && writable && !restore && !first_turn {
+                if sync.is_new() { sync.start(lanes) }
+                if sync.wants_copy(a) { let _ = schedule.finish(done, a.minute, true) }
+                let news = sync.turn(mut a, lanes, source)
+                // Before quitting, all of it goes to the disk. Whoever then decides to stay goes on syncing.
+                if leaving { halted = sync.pause(mut a, lanes) } else if std.mem.replace(mut halted, false) { sync.resume(mut a, lanes) }
+                if news.book {
+                    schedule.changed = true
+                    reminders.forget()
+                    services.forget()
+                    r.invalidate_all()
+                    r.wake_now()
+                } else if news.page { r.invalidate(.Settings) }
+                match news.saves {
+                    .Some(true) => if troubles.saved(mut a) { r.invalidate(.Main) }
+                    .Some(false) => troubles.failed(lang.trouble_save(zonu.CHANNEL.name(), lang.sync_disk()), a.minute)
+                    .None => {}
+                }
+                if sync.is_running() {
+                    // Saved by the worker, and the copies among the backups go by the file.
+                    if news.edited { schedule.changed = true }
+                    loose = false
+                    synced = a.minute
+                }
+                let front = a.window && if r.window(.Main) is .Some(i) { i.focused } else { false }
+                if front && !fronted { sync.came_back(lanes) }
+                fronted = front
+            }
+            if sync.live {
+                if pages.turn(mut a, r.now_ns()) { r.invalidate(.Settings) }
+                if a.settings && a.tab is .Sync {
+                    let drawn = false
+                    r.with_window(.Settings) { mut w => drawn = pages.show(mut a, mut w, std.mem.replace(mut other, false)) }
+                    if drawn { r.invalidate(.Settings) }
+                }
+            }
             // Quitting doesn't wait for the next attempt.
             if writable && (retry.due(a.dirty || loose && a.minute != synced, r.now_ns()) || leaving && (a.dirty || loose)) {
                 let sure = leaving || !a.dirty
@@ -652,7 +742,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 restore = false
                 if !writable || a.dirty {
                     troubles.note(lang.backup_unsaved(zonu.CHANNEL.name()))
-                } else if zonu.restore.offer(source, mut a, recovery) {
+                } else if restored(source, mut a, recovery, mut sync, lanes) {
                     retry = zonu.store.SaveRetry {}
                     loose = false
                     let _ = troubles.saved(mut a)
@@ -670,6 +760,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 if zonu.updates.turn(mut a, mut ticket, input, out) { r.invalidate(.Settings); r.wake_now() }
                 if a.updates.request is .Restart {
                     a.updates.request = .None
+                    halted = sync.pause(mut a, lanes)
                     if intact && (!(a.dirty || loose) || (try home.save(a.book, true)).is_ok()) {
                         if a.dirty { schedule.changed = true }
                         a.dirty = false
@@ -692,6 +783,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             }
         }
         if !zonu.UPDATE_KEY.is_empty() { zonu.updates.Up.cancel(std.u64.MAX) }
+        pages.close()
         if writable && (a.dirty || loose) {
             let last = try home.save(a.book, true)
             if last is .Err(e) {
@@ -711,4 +803,15 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         if !intact && !zonu.UPDATE_KEY.is_empty() { return 1 }
         if restart { 2 } else { 0 }
     }
+}
+
+/// A backup may take the place of the book. What is different in it was meant by whoever chose it, so sync sends that without a
+/// question. Until then nobody else writes the file.
+fn restored(source: zonu.store.Source, mut a: zonu.App, reason: str, mut sync: zonu.sync.Runner, lanes: zonu.sync.Lanes) -> bool
+    needs { zonu.restore.Dialog, std.sys.Fs, std.os.Libc, std.sys.Clock }
+{
+    let was_on = sync.pause(mut a, lanes)
+    let is_new = !a.dirty && zonu.restore.offer(source, mut a, reason)
+    if was_on { sync.resume(mut a, lanes) }
+    is_new
 }

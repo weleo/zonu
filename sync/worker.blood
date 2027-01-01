@@ -18,6 +18,9 @@ pub enum Note {
     Took { base: u64 }
     /// What to do about this problem, and no other. If there is a different one by now, nothing happens but that it is said.
     Chose { choice: Choice, about: Problem }
+    /// Somebody wants to know what comes of the next note, as the order `turn` of the page. How things stand is said after it in
+    /// any case, even if nothing has changed.
+    Asked { turn: u64 }
     /// The Mac woke up, or the network is back.
     Woke
     /// Zonu quits. Everything is saved first, and then `News.Gone` comes.
@@ -43,6 +46,8 @@ pub enum News {
     /// The server showed less than it had shown before, see `Replica.went_back`. Sync goes on and sends again what is
     /// missing there. Said once, and again after every start.
     WentBack
+    /// Everything after this was said knowing of `Note.Asked`.
+    Asked { turn: u64 }
     Gone { saved: bool }
 }
 
@@ -83,6 +88,8 @@ pub struct Worker {
     priv head: u64 = 0
     priv seen: u64 = 0
     pub problem: Problem = Problem { step: .On }
+    /// Somebody waits to hear how things stand, see `Note.Asked`.
+    priv tells: bool = false
     /// How often in a row the server couldn't be reached.
     priv fails: u64 = 0
     priv long: Vec<u64> = []
@@ -115,7 +122,25 @@ pub fn Worker.start(mut w: Worker, m: Moment) needs { Vault, Shelf } { w.look(.A
 pub fn Worker.is_gone(w: Worker) -> bool { w.ends }
 
 pub fn Worker.hear(mut w: Worker, move note: Note, m: Moment) needs { Vault, Shelf } {
+    if note is .Asked { turn } {
+        w.news.push(.Asked { turn })
+        w.tells = true
+        return
+    }
+    w.heed(move note, m)
+    w.tell()
+}
+
+/// Says how things stand to whoever waits for it, once nothing is under way that could still change it.
+priv fn Worker.tell(mut w: Worker) {
+    if !w.tells || w.asked || w.open || w.needs_look || w.held is .Some(_) || w.chosen is .Some(_) || w.problem.step is .On { return }
+    w.tells = false
+    w.news.push(.Stands { problem: w.problem })
+}
+
+priv fn Worker.heed(mut w: Worker, move note: Note, m: Moment) needs { Vault, Shelf } {
     match move note {
+        .Asked { .. } => ()
         .Edited { book, turn, base } => {
             if base < w.placed && w.open { w.engine.take_back() } else { w.engine.settled() }
             w.open = false
@@ -231,7 +256,10 @@ priv fn Worker.go_on(mut w: Worker, m: Moment) needs { Vault, Shelf } {
 }
 
 priv fn Worker.decide(mut w: Worker, choice: Choice, about: Problem, m: Moment) needs { Vault, Shelf } {
-    if about == w.problem { w.look(choice, m) } else if !(w.problem.step is .On) { w.news.push(.Stands { problem: w.problem }) }
+    if about == w.problem { w.look(choice, m) } else if !(w.problem.step is .On) {
+        w.tells = false
+        w.news.push(.Stands { problem: w.problem })
+    }
 }
 
 priv fn Worker.look(mut w: Worker, choice: Choice, m: Moment) needs { Vault, Shelf } {
@@ -283,7 +311,7 @@ priv fn Worker.after(mut w: Worker, step: Step, m: Moment) needs { Vault, Shelf 
     }
     w.report_long()
     let problem = w.engine.problem(step)
-    if problem != w.problem { w.news.push(.Stands { problem }) }
+    if std.mem.replace(mut w.tells, false) || problem != w.problem { w.news.push(.Stands { problem }) }
     w.problem = problem
     w.ask_at = 0
     match step {
@@ -456,9 +484,17 @@ pub fn Ours.edited(mut o: Ours, book: zonu.Book, inbox: std.sync.Channel<Note>) 
 /// Takes over what the worker sent, if it still fits. Edits have to be sent with `edited` before this, in the same turn
 /// of the main loop. Whether `book` is another one now.
 pub fn Ours.took(mut o: Ours, mut book: zonu.Book, move new: zonu.Book, id: u64, turn: u64, inbox: std.sync.Channel<Note>) -> bool {
-    if turn != o.turn { return false }
+    if !o.fits(turn) { return false }
     book = move new
+    o.shows(id, inbox)
+    true
+}
+
+/// Whether nobody has edited since `turn`.
+fn Ours.fits(o: Ours, turn: u64) -> bool { turn == o.turn }
+
+/// The window shows the book `id` from now on.
+fn Ours.shows(mut o: Ours, id: u64, inbox: std.sync.Channel<Note>) {
     o.base = id
     let _ = inbox.send(.Took { base: id })
-    true
 }

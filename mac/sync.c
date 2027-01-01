@@ -4,10 +4,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <mach-o/dyld.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/acl.h>
 #include <sys/mount.h>
@@ -78,6 +81,21 @@ uint32_t zonu_sync_load(T path, size_t n) {
     bool ok = loaded;
     pthread_mutex_unlock(&gate);
     return ok;
+}
+
+// Contents/MacOS/zonu and Contents/Frameworks/libzonu-sync-BUILD.dylib. The build is in the name, so an old process never loads a
+// newer library after an update.
+uint32_t zonu_sync_load_own(uint64_t build) {
+    char here[PATH_MAX], real[PATH_MAX], path[PATH_MAX];
+    uint32_t room = sizeof here;
+    if (_NSGetExecutablePath(here, &room) || !realpath(here, real)) return 0;
+    for (int i = 0; i < 2; i++) {
+        char *cut = strrchr(real, '/');
+        if (!cut) return 0;
+        *cut = 0;
+    }
+    int n = snprintf(path, sizeof path, "%s/Frameworks/libzonu-sync-%llu.dylib", real, build);
+    return n > 0 && n < (int)sizeof path ? zonu_sync_load((T)path, (size_t)n) : 0;
 }
 
 // With "Ignore ownership" every user looks like the owner, even for a file with mode 0600.
