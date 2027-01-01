@@ -1,13 +1,12 @@
 /// A compact index of the current page. Only the rows near the window need views.
 namespace zonu.rows
 
-const WHOLE: u64 = 120
+pub const WHOLE: u64 = 120
 const SPARE: f32 = 800.0
 const ABOVE: f32 = zonu.look.MARGIN
-const BELOW: f32 = zonu.look.LIST_END
 const GAP: f32 = zonu.look.TIGHT
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Row {
     /// Index in the book, the sections, or the extra slots, according to kind.
     pub ix: u64
@@ -18,6 +17,10 @@ pub struct Row {
 pub struct Layout {
     pub rows: Vec<zonu.rows.Row> = []
     pub slots: Vec<zonu.rows.Slot> = []
+    /// Compute membership once. The bar still measures which of these fit at the current width.
+    pub tags: Vec<u64> = []
+    /// Only the card needs to stay drawn outside the band while typing in it.
+    pub card_at: Option<u64> = .None
     pub height: f32 = 0.0
     pub count: u64 = 0
     /// The entries of the Trash, on its page.
@@ -26,7 +29,7 @@ pub struct Layout {
     pub held: Vec<zonu.rows.Held> = []
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Held { pub todos: u64 = 0, pub progress: zonu.Progress = zonu.Progress {} }
 
 fn Layout.held_by(p: zonu.rows.Layout, ix: u64) -> Held { if ix < p.held.len() { p.held[ix] } else { Held {} } }
@@ -44,8 +47,9 @@ fn Layout.id(p: zonu.rows.Layout, a: zonu.App, r: zonu.rows.Row) -> u64 {
         .Todo => a.book.todos[r.ix].id
         .Card => a.open
         .Logged | .Ring => a.book.lists[r.ix].id
+        .Head => if r.ix < a.book.headings.len() { a.book.headings[r.ix].id } else { 0 }
         .Trashed => p.gone[r.ix].id
-        .Heading | .Project | .Date | .More | .Header | .Filter | .Event | .Past | .Gone => 0
+        .Heading | .Project | .Date | .More | .Fold | .Header | .Filter | .Event | .Past | .Gone | .Gap | .Series => 0
     }
 }
 
@@ -57,13 +61,14 @@ fn Layout.add(mut p: zonu.rows.Layout, kind: zonu.rows.Kind, ix: u64, h: f32) {
 
 /// The card of the open to-do. Until it has been drawn once, nobody knows how high it is.
 fn Layout.card(mut p: zonu.rows.Layout, a: zonu.App) {
+    p.card_at = .Some(p.rows.len())
     p.add(.Card, 0, if a.card_layout.tall > 0.0 { a.card_layout.tall } else { CARD_H })
 }
 const CARD_H: f32 = 160.0
 
 @inline
 pub fn todo_height(a: zonu.App, t: zonu.Todo) -> f32 {
-    if t.is_done() || !t.steps.is_empty() || !t.tags.is_empty() || a.shows_start(t) {
+    if t.is_done() && !a.motion.leaving(t.id) || !t.steps.is_empty() || !t.tags.is_empty() || a.shows_start(t) {
         return zonu.look.ROW_H + zonu.look.ROW_DETAIL_H
     }
     zonu.look.ROW_H
@@ -74,6 +79,7 @@ pub fn todo_height(a: zonu.App, t: zonu.Todo) -> f32 {
 /// the entire book for every id.
 struct Index {
     next: u64 = 0
+    indexed: bool = false
     by_id: Map<u64, u64> = Map.new<u64, u64>()
     /// The projects that stand among the to-dos.
     lists: Map<u64, u64> = Map.new<u64, u64>()
@@ -91,16 +97,17 @@ fn Layout.todos(mut p: zonu.rows.Layout, a: zonu.App, mut index: Index, ids: [u6
         let ix = index.next
         index.next += 1
         if b.todos[ix].id != ids[at] { continue }
-        p.add(.Todo, ix, todo_height(a, b.todos[ix]))
+        p.add(.Todo, ix, zonu.flow.pitch(a, b.todos[ix]))
         at += 1
     }
     if at == ids.len { return }
-    if index.by_id.len() == 0 {
+    if !index.indexed {
+        index.indexed = true
         for i in 0..b.todos.len() { index.by_id.insert(b.todos[i].id, i) }
     }
     for i in at..ids.len {
         if ids[i] == a.open { p.card(a); continue }
-        if index.by_id.lookup(ids[i]) is .Some(ix) { p.add(.Todo, ix, todo_height(a, b.todos[ix])) }
+        if index.by_id.lookup(ids[i]) is .Some(ix) { p.add(.Todo, ix, zonu.flow.pitch(a, b.todos[ix])) }
         else if index.lists.lookup(ids[i]) is .Some(ix) {
             let l = b.lists[ix]
             if l.done_at.is_some() { p.add(.Logged, ix, zonu.look.ROW_H + zonu.look.ROW_DETAIL_H) } else { p.add(.Ring, ix, zonu.project_row.height(a, l)) }
@@ -108,12 +115,17 @@ fn Layout.todos(mut p: zonu.rows.Layout, a: zonu.App, mut index: Index, ids: [u6
     }
 }
 
-/// The page of the Trash: one row for each entry, whatever is in it.
+/// The page of the Trash: one row for each entry, whatever is in it, and then the templates.
 fn gone(a: zonu.App) -> zonu.rows.Layout {
-    let p = zonu.rows.Layout { gone: a.book.trashed() }
+    let p = zonu.rows.Layout { gone: a.trashed() }
     p.count = p.gone.len()
     p.header(a)
     for i in 0..p.gone.len() { p.add(.Trashed, i, zonu.look.ROW_H + zonu.look.ROW_DETAIL_H) }
+    let again = a.trashed_templates()
+    if again.is_empty() { return p }
+    p.count += again.len()
+    p.slot(zonu.rows.Slot { kind: .Past, key: 0, title: a.lang.place(.Repeating) })
+    for id in again { p.slot(zonu.rows.Slot { kind: .Series, key: id, title: "" }) }
     p
 }
 
@@ -122,26 +134,51 @@ pub fn layout(a: zonu.App, sections: [zonu.Section], foot: [zonu.Section], previ
     let done: u64 = 0
     for s in foot { done += s.ids.len() + if s.title.is_empty() { 0 } else { 1 } }
     let n = if a.show_done { done } else { 0 }
-    for s in sections { n += s.ids.len() }
+    for s in sections { n += if a.query.is_empty() { s.ids.len() } else { s.result_count() } }
     let p = zonu.rows.Layout { count: n, rows: Vec.with_capacity<zonu.rows.Row>(n + sections.len + 1) }
     let index = Index {}
-    if !a.project_rows().is_empty() || a.place is .List { id } && a.query.is_empty() && id != zonu.INBOX {
+    if !a.query.is_empty() && zonu.search.on_page(a) {
+        // The search already knows where each result stands and what is in each project. A pinned card has its own row.
+        index.next = a.book.todos.len()
+        index.indexed = true
+        index.by_id = Map.with_capacity<u64, u64>(a.found.todos.len())
+        for i in a.found.todos { index.by_id.insert(a.book.todos[i].id, i) }
+        if a.found.projects.len() > 0 { p.held = Vec.filled<Held>(a.book.lists.len(), Held {}) }
+        for i in a.found.projects {
+            let id = a.book.lists[i].id
+            index.lists.insert(id, i)
+            p.held[i].todos = a.found.counts.lookup(id) ?? 0
+        }
+    } else if !a.project_rows().is_empty() || a.place is .List { id } && a.query.is_empty() && id != zonu.INBOX {
         index.lists = a.book.list_index()
         p.held = Vec.filled<Held>(a.book.lists.len(), Held {})
         for t in a.book.todos { if index.lists.lookup(t.list) is .Some(i) { p.held[i].todos += 1; p.held[i].progress.take(t) } }
     }
     p.header(a)
     p.events(a, .None)
-    // While rows are dragged, with the gap where they would land.
-    let held = if preview && a.drag is .Some(d) && d.moved != 0 { a.arranged(sections) } else { [] }
+    // While rows are dragged, with the gap where they would land. Among headings `App.with_drag` has done that already.
+    let held = if preview && a.drag is .Some(d) && d.moved != 0 && zonu.keeps_group(sections, d.id) { a.arranged(sections) } else { [] }
+    if sections.len > 0 && sections[0].card_above { p.card(a); p.count += 1 }
     for s in 0..sections.len {
-        if !sections[s].title.is_empty() {
+        if sections[s].heading is .Some(h) {
+            p.add(.Head, a.book.heading_ix(h) ?? a.book.headings.len(), zonu.look.HEADING_H)
+            p.count += 1
+        } else if !sections[s].title.is_empty() {
             p.add(zonu.page.section_kind(a), s, zonu.look.HEADING_H)
         }
+        if sections[s].fold.is_some() { p.add(.Fold, s, zonu.look.ROW_H) }
         p.events(a, .Some(s))
-        if !a.query.is_empty() && sections[s].to == .Some(.Trash) { p.gone(a.book, sections[s].ids); continue }
+        if !a.query.is_empty() && sections[s].to == .Some(.Trash) {
+            if zonu.search.on_page(a) {
+                for id in sections[s].ids {
+                    if a.found.trash.lookup(id) is .Some(title) { p.slot(zonu.rows.Slot { kind: .Gone, key: id, title: title.clone() }) }
+                }
+            } else { p.gone(a.book, sections[s].ids) }
+            continue
+        }
         p.todos(a, mut index, if held.is_empty() { sections[s].ids } else { held[s] })
     }
+    if a.motion.snap { zonu.flow.close(a, mut p, sections, done) }
     if done > 0 {
         p.add(.More, done, zonu.look.ROW_H)
         for i in 0..foot.len {
@@ -150,7 +187,35 @@ pub fn layout(a: zonu.App, sections: [zonu.Section], foot: [zonu.Section], previ
             p.todos(a, mut index, foot[i].ids)
         }
     }
+    if preview { p.part(a) }
     p
+}
+
+/// Right below the title of section `part` and its events.
+fn Layout.day_end(p: zonu.rows.Layout, a: zonu.App, part: u64) -> u64 {
+    let title = zonu.page.section_kind(a)
+    let .Some(i) = p.rows.find_index({ r => r.kind == title && r.ix == part }) else { return p.rows.len() }
+    let at = i + 1
+    while at < p.rows.len() && p.rows[at].kind is .Event { at += 1 }
+    at
+}
+
+/// Moves the rows apart where the Add button is held.
+fn Layout.part(mut p: zonu.rows.Layout, a: zonu.App) {
+    let .Some(h) = a.card_layout.add else { return }
+    if h.gone { return }
+    let at = match h.to {
+        .Some(.Row { id, below }) => if p.find(a, id) is .Some(i) { if below { i + 1 } else { i } } else { return }
+        .Some(.Day { day }) => p.day_end(a, a.day_part(day) ?? return)
+        .Some(.Page) => p.rows.find_index({ r => r.kind is .More | .Fold }) ?? p.rows.len()
+        _ => return
+    }
+    let top = if at < p.rows.len() { p.rows[at].top } else { p.height }
+    let room = zonu.look.ROW_H + GAP
+    for i in at..p.rows.len() { p.rows[i].top += room }
+    p.height += room
+    zonu.put(mut p.rows, at, zonu.rows.Row { kind: .Gap, ix: 0, top })
+    if p.card_at is .Some(i) && i >= at { p.card_at = .Some(i + 1) }
 }
 
 /// The first row ending below y. A large jump costs no more views than a small one.
@@ -181,17 +246,18 @@ pub fn Layout.crossed(p: zonu.rows.Layout, a: zonu.App, id: u64, top: f32) -> i6
     // The carried block moves past the remaining rows. Companions gather
     // above and below the grabbed row without using any of its travel.
     let together = a.picked.len() > 1 && a.is_picked(id)
-    let picked = if together { zonu.set_of(a.picked) } else { Set.new<u64>() }
+    let heading = p.rows[from].kind is .Head
+    let picked = if together { zonu.set_of(a.picked) } else if heading { zonu.set_of([t.id for t in a.book.todos if t.heading == .Some(id)]) } else { Set.new<u64>() }
     let travel = std.f32.abs(top - p.rows[from].top)
     let moved: i64 = 0
     let i = from
     while if down { i + 1 < p.rows.len() } else { i > 0 } {
         i = if down { i + 1 } else { i - 1 }
         let row = p.rows[i]
-        if row.kind is .More { break }
+        if row.kind is .More | .Fold { break }
         let pitch = p.end(i) - row.top
-        if row.kind is .Todo | .Card {
-            if together && picked.contains(p.id(a, row)) { continue }
+        if row.kind is .Todo | .Card | .Head {
+            if (together || heading) && picked.contains(p.id(a, row)) { continue }
             if travel < pitch / 2.0 { break }
             moved += if down { 1 } else { -1 }
         }
@@ -203,10 +269,13 @@ pub fn Layout.crossed(p: zonu.rows.Layout, a: zonu.App, id: u64, top: f32) -> i6
 
 /// Read the actual scroll position, including wheel movement since mouse-down.
 fn crossing(a: zonu.App, w: ui.Scene<zonu.Msg>, d: zonu.Drag) -> i64 {
-    if !a.can_reorder() { return 0 }
+    // A smart list or an empty spot in the sidebar has no list ID. Never treat that as a drop on the page.
+    if !a.lands_here(d.id) || d.x < a.side_w() && !a.book.headings.is_empty() && a.takes_headings() { return 0 }
     let page = a.rows_id()
     let .Some(r) = w.rect_of(page) else { return 0 }
     let top = d.top + d.dy - r.y - ABOVE + w.scroll_of(page)
+    // A page with headings is kept as it will be after letting go.
+    if a.page is .Some(p) && holds(a) && !p.sections.any({ s => s.heading.is_some() }) { return layout(a, p.sections, [], false).crossed(a, d.id, top) }
     layout(a, a.page_sections(), [], false).crossed(a, d.id, top)
 }
 
@@ -221,7 +290,11 @@ pub fn Layout.band(p: zonu.rows.Layout, a: zonu.App, tall: f32) -> (u64, u64) {
 
 /// Preserve keyboard and drag targets, and all headings for the VoiceOver rotor.
 pub fn pinned(a: zonu.App, row: zonu.rows.Row, base: ui.Id) -> bool {
-    if !(row.kind is .Todo) { return a.ax || row.kind is .Card || row.kind is .More || row.kind is .Filter || row.kind is .Header }
+    if row.kind is .Head {
+        let id = if row.ix < a.book.headings.len() { a.book.headings[row.ix].id } else { 0 }
+        return a.ax || a.heading_draft is .Some(d) && d.id == id || a.drag is .Some(d) && d.id == id
+    }
+    if !(row.kind is .Todo) { return a.ax || row.kind is .Card | .More | .Fold | .Filter | .Header }
     let id = a.book.todos[row.ix].id
     id == a.cursor || a.drag is .Some(d) && d.id == id || !a.focused_row.is_none() && base.index(id) == a.focused_row
 }
@@ -236,7 +309,8 @@ fn past_picture(w: ui.Scene<zonu.Msg>, id: ui.Id, before: ui.Id) -> ui.Id {
     let d = w.slab.v.decl
     let (.Some(root), .Some(i)) = (d.find(ui.key("root").child("picture")), d.find(id)) else { return id }
     let end = d.end[root.to_u64()]
-    if i < root || i >= end { return id }
+    // What stands before the picture is only for the pointer as well.
+    if i >= end { return id }
     let first = ui.NO_KEY
     let last = ui.NO_KEY
     for tab in w.routing.displayed.tabs {
@@ -269,11 +343,11 @@ fn follow_focus(a: zonu.App, mut w: ui.Scene<zonu.Msg>, page: ui.Id, id: ui.Id) 
         if i <= root || i >= d.end[root.to_u64()] { continue }
         let target = if scroll == page { owner(d, page, id) } else { id }
         // `zonu.detail.follow` brings into view what is inside the card.
-        if target == a.card_id() { return false }
+        if a.open != 0 && target == a.card_id() { return false }
         let (.Some(r), .Some(p), .Some(range)) = (w.rect_of(target), w.rect_of(scroll), w.scroll_range_of(scroll)) else { return false }
         let edge = if scroll == page { r.h } else { zonu.LINE_H }
         let top = r.y - p.y
-        let end = top + r.h + if scroll == page { BELOW } else { edge }
+        let end = top + r.h + if scroll == page { a.list_end() } else { edge }
         let delta = if top < edge { top - edge } else { std.f32.max(end - p.h, 0.0) }
         return delta != 0.0 && w.eph.scroll_by(scroll, delta, range.most, w.now_ns)
     }
@@ -306,10 +380,20 @@ pub fn follow(mut a: zonu.App, mut w: ui.Scene<zonu.Msg>) -> bool {
         a.card_layout.tall = r.h
         moved = true
     }
+    if w.rect_of(card) is .Some(r) && zonu.card_view.measure(mut a, w, r) { moved = true }
     if std.mem.take(mut a.card_layout.hold) is .Some(held) && w.rect_of(a.row_id(held.0)) is .Some(r) && w.scroll_range_of(page) is .Some(range) {
         if r.y != held.1 && w.eph.scroll_by(page, r.y - held.1, range.most, w.now_ns) { moved = true }
     }
     let row = std.mem.replace(mut a.reveal_row, 0)
+    // A new field beyond the visible band can receive focus only after scrolling it into view.
+    if a.popup is .None && a.heading_draft is .Some(d) && w.focused().is_none() {
+        let field = a.heading_field(d.id)
+        if follow_focus(a, mut w, page, field) { moved = true }
+        if w.control(field).is_some() {
+            zonu.access.route(mut w, mut a, .Main, field, .Focus)
+            moved = true
+        }
+    }
     let focus = if w.eph.pointer_focus { ui.NO_KEY } else { w.focused() }
     if focus != a.rows_focus {
         if !focus.is_none() {
@@ -331,12 +415,12 @@ pub fn follow(mut a: zonu.App, mut w: ui.Scene<zonu.Msg>) -> bool {
         let to = match (w.rect_of(a.row_id(row)), w.rect_of(page)) {
             (.Some(r), .Some(p)) => {
                 let y = r.y - p.y + at
-                if y - ABOVE < at { y - ABOVE } else { std.f32.min(y - ABOVE, std.f32.max(at, y + r.h + BELOW - range.height)) }
+                if y - ABOVE < at { y - ABOVE } else { std.f32.min(y - ABOVE, std.f32.max(at, y + r.h + a.list_end() - range.height)) }
             }
             // Not drawn yet, so go by the layout. What is too far away comes into the middle.
             _ => {
                 let y = zonu.page.row_top(a, row)
-                if row == a.open && y >= at && y + ABOVE + CARD_H + BELOW <= at + range.height { at } else { y - range.height / 2.0 }
+                if row == a.open && y >= at && y + ABOVE + CARD_H + a.list_end() <= at + range.height { at } else { y - range.height / 2.0 }
             }
         }
         if to != at && w.eph.scroll_by(page, to - at, range.most, w.now_ns) {
@@ -344,8 +428,8 @@ pub fn follow(mut a: zonu.App, mut w: ui.Scene<zonu.Msg>) -> bool {
             a.card_layout.moved = a.open != 0
         }
         // A jump can arrive before its target has been drawn. Retry on the
-        // frame that brings it into view, unless focus has already moved on.
-        if w.focused().is_none() {
+        // frame that brings it into view, unless focus has already moved on or a dialog is about to take it.
+        if w.focused().is_none() && a.popup is .None {
             let target = a.row_id(row)
             if w.control(target) is .Some(_) {
                 zonu.access.route(mut w, mut a, .Main, target, .Focus)

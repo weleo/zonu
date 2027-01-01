@@ -81,7 +81,7 @@ test "Continue Search also looks into the Trash, below everything else" {
     // One that went with its project leads to that, as it has no row of its own.
     let list = a.book.add_list("Gone")
     let inside = a.book.add(zonu.Todo { id: 0, list, title: "in it" })
-    let _ = a.book.trash_all([list], a.minute)
+    let _ = a.book.trash_all([list], a.minute, mut a.deletions)
     assert a.book.entry_of(inside) == list && a.book.entry_of(id) == id
 }
 
@@ -119,6 +119,7 @@ test "Back returns to each page as it was, also to results, and passes over dele
     a.pick(a.book.todos[2].id, .One)
     a.travel.y = 120.0
     a.go(.List { id: garden })
+    a.show_done = true
     search(mut a, "garden")
     tell(mut a, .Choose { at: a.travel.rows.len() - 1 })
     assert a.query == "garden" && a.popup is .None
@@ -126,7 +127,7 @@ test "Back returns to each page as it was, also to results, and passes over dele
     tell(mut a, .Back)
     assert a.query == "garden"
     tell(mut a, .Back)
-    assert a.query == "" && a.place == .List { id: garden }
+    assert a.query == "" && a.place == .List { id: garden } && a.show_done
     a.go(.Trash)
     let _ = zonu.pull(mut a.book.lists, 1)
     tell(mut a, .Back)
@@ -143,7 +144,7 @@ test "choosing a to-do opens its page and picks it, a done one in the Logbook, a
     a.book.todos[1].heading = .Some(900)
     search(mut a, "beds")
     tell(mut a, .Choose { at: 0 })
-    assert a.place == .List { id: garden } && a.reveal_row == a.book.todos[1].id
+    assert a.place == .List { id: garden } && a.picked == [900]
     search(mut a, "streichen")
     assert zonu.travel.carry_out(mut a, .Choose { at: 0 }) == .Row { id: a.book.todos[2].id }
     assert a.place == .List { id: zonu.INBOX } && a.is_picked(a.book.todos[2].id)
@@ -155,6 +156,255 @@ test "choosing a to-do opens its page and picks it, a done one in the Logbook, a
     search(mut a, "/completed gate")
     tell(mut a, .Choose { at: 0 })
     assert a.place is .Logbook && a.is_picked(a.book.todos[4].id)
+}
+
+test "a heading with nothing to show under it is brought into sight by itself" {
+    let a = lived_in()
+    let garden = a.book.lists[1].id
+    a.book.headings.push(zonu.Heading { id: 900, list: garden, title: "Beds" })
+    search(mut a, "beds")
+    tell(mut a, .Choose { at: 0 })
+    assert a.place == .List { id: garden } && a.reveal_row == 900
+    // A finished one is folded away.
+    a.book.todos[4].heading = .Some(900)
+    search(mut a, "beds")
+    tell(mut a, .Choose { at: 0 })
+    assert a.reveal_row == 900 && !a.show_done
+}
+
+test "finished projects are results in the Logbook, and open with what is in them" {
+    let a = lived_in()
+    let garden = a.book.lists[1].id
+    let home = a.book.fresh_id()
+    a.book.tags.push(zonu.Tag { id: home, name: "Home" })
+    a.book.lists[1].done_at = .Some(a.minute)
+    a.book.lists[1].note = "Behind the house"
+    a.book.lists[1].tags = [home]
+    // By its name, its note, its tag and as something finished. Not as something open.
+    for (text, there) in [("garden", true), ("behind", true), ("#Home", true), ("/completed", true), ("/completed garden", true), ("/starred", false), ("tomatoes", false)] {
+        a.query = text.clone()
+        assert a.sections().any({ s => s.to == .Some(.Logbook) && s.ids[0] == garden }) == there
+        // It can be picked like a to-do.
+        assert a.selectable().contains(garden) == there
+    }
+    a.query = "garden"
+    // The project and its matching to-do each have one line.
+    let ids: Vec<u64> = []
+    for s in zonu.share.parts(a) { ids.append_copy(s.ids) }
+    assert ids.filter({ id => id == a.book.todos[4].id }).len() == 1 && ids.contains(garden)
+    assert zonu.travel.carry_out(mut a, .Enter { id: a.book.todos[0].id }) is .Stay
+    tell(mut a, .Enter { id: garden })
+    assert a.place == .List { id: garden } && a.show_done && a.visible().contains(a.book.todos[4].id)
+    // Back is to the results, and from there on as it was before.
+    tell(mut a, .Back)
+    assert a.query == "garden" && !a.show_done
+}
+
+test "a project in search shares only its row and trashes its contents once" {
+    let a = lived_in()
+    let garden = a.book.lists[1].id
+    a.book.lists[1].done_at = .Some(a.minute)
+    for t in mut a.book.todos { if t.list == garden { t.done_at = .Some(a.minute) } }
+    let open = a.book.add(todo("Garden plan", zonu.INBOX))
+    let gone = a.book.add(todo("Garden waste", zonu.INBOX))
+    let _ = a.book.trash_all([gone], a.minute, mut a.deletions)
+    zonu.app_tests.tell(mut a, .Search { text: "garden" })
+    // Not picked, or picked and gone: then it is about the page.
+    for stale in [false, true] {
+        a.picked = if stale { [9999] } else { [] }
+        zonu.app_tests.tell(mut a, .Copy)
+        let .Write { text } = a.jobs[a.jobs.len() - 1] else { assert false; return }
+        assert text.split("Garden gate").len() == 2 && !text.contains("Buy tomatoes")
+        let (_, page) = zonu.share.paper(a, .Page, .All)
+        assert page.contains("Garden gate") && !page.contains("Buy tomatoes")
+    }
+    a.jobs = []
+    a.pick(garden, .One)
+    assert zonu.share.picked_text(a) == "Garden"
+    zonu.app_tests.tell(mut a, .Copy)
+    assert a.jobs[0] is .Write { text } && text.contains("- [x] Garden") && !text.contains("Garden gate") && !text.contains("Buy tomatoes")
+    let (_, paper) = zonu.share.paper(a, .Picked, .All)
+    assert paper.contains("Garden") && !paper.contains("Garden gate") && !paper.contains("Buy tomatoes")
+    zonu.app_tests.tell(mut a, .PickAll)
+    assert a.targets() == [open] && a.targets_by_book() == [open]
+    // Only deliberate picks include what is in the finished project, and none includes the project beside something else.
+    for id in a.selectable() { if id != open { a.pick(id, .Toggle) } }
+    let picked = a.targets()
+    assert picked.len() == 3 && picked.contains(open) && !picked.contains(garden) && !picked.contains(gone)
+    let text = zonu.share.picked_text(a)
+    assert text.split("Garden gate").len() == 2 && !text.contains("Buy tomatoes") && !text.contains("Garden waste")
+    // Alone it goes, with everything in it.
+    a.pick(garden, .One)
+    zonu.app_tests.tell(mut a, .Act { what: .Delete })
+    assert a.book.trash.lists.len() == 1 && a.book.trash.lists[0].it.todos.len() == 3
+    assert a.book.trash.todos.len() == 1 && a.book.todos.len() == 3
+    zonu.app_tests.tell(mut a, .Log { act: .PutBack { id: garden } })
+    assert a.book.trash.lists.is_empty() && a.book.todos.filter({ t => t.list == garden }).len() == 3
+}
+
+test "Select All in search leaves logged projects and their to-dos alone" {
+    let a = lived_in()
+    let garden = a.book.lists[1].id
+    a.book.lists[1].done_at = .Some(a.minute)
+    for t in mut a.book.todos { if t.list == garden { t.done_at = .Some(a.minute) } }
+    zonu.app_tests.tell(mut a, .Search { text: "garden" })
+    let before = a.book.clone()
+    a.pick(garden, .One)
+    zonu.app_tests.tell(mut a, .PickAll)
+    zonu.app_tests.tell(mut a, .Act { what: .Delete })
+    assert a.book == before
+    let other = a.book.add(zonu.Todo { done_at: .Some(a.minute), ..todo("Garden tools", zonu.INBOX) })
+    zonu.app_tests.tell(mut a, .PickAll)
+    assert a.targets() == [other] && a.targets_by_book() == [other]
+    zonu.app_tests.tell(mut a, .Act { what: .Delete })
+    assert a.book.lists == before.lists && a.book.todos == before.todos
+}
+
+test "Back to results after midnight leaves Today unseen" {
+    let a = lived_in()
+    a.go(.Today)
+    zonu.travel.look_for(mut a, "garden")
+    a.go(.Logbook)
+    a.today += 1
+    a.minute += 1440
+    a.arrivals()
+    a.dirty = false
+    let before = a.book.clone()
+    zonu.app_tests.tell(mut a, .Travel { act: .Back })
+    assert a.query == "garden" && a.place is .Today
+    assert a.book.seen_day == before.seen_day && !a.dirty && a.book == before
+}
+
+test "Back after choosing the same project restores its filter" {
+    let a = lived_in()
+    let garden = a.book.lists[1].id
+    a.go(.List { id: garden })
+    let home = a.book.make_tag("Home")?
+    a.book.todos[0].tags = [home]
+    a.filter = zonu.tags.Filter { ids: [home] }
+    search(mut a, "garden")
+    tell(mut a, .Choose { at: 0 })
+    assert a.place == .List { id: garden } && a.filter.is_off()
+    tell(mut a, .Back)
+    assert a.place == .List { id: garden } && a.filter.ids == [home]
+}
+
+test "among results a finished project is touched only when it alone was chosen" {
+    let a = lived_in()
+    let cmds = zonu.tagpicker_tests.none()
+    let (garden, shed) = (a.book.lists[1].id, a.book.add_list("Garden shed"))
+    let (one, two) = (a.book.add(todo("Garden hose", zonu.INBOX)), a.book.add(todo("Garden chairs", zonu.INBOX)))
+    for l in mut a.book.lists { if l.id == garden || l.id == shed { l.done_at = .Some(a.minute) } }
+    a.book.add(todo("Buy screws", shed))
+    let whole = a.clone()
+    a.query = "garden"
+    assert a.selectable().contains(garden) && a.selectable().contains(shed)
+    // ⌘A and Delete, twice: the second has nothing left to do.
+    for _ in 0..2 {
+        a.update(.PickAll, mut cmds)
+        assert !a.is_picked(garden) && !a.is_picked(shed)
+        a.update(.Act { what: .Delete }, mut cmds)
+        assert a.book.trash.lists.is_empty() && a.book.list_ix(garden).is_some() && a.book.list_ix(shed).is_some()
+    }
+    assert a.book.todo_ix(one).is_none() && a.book.todo_ix(two).is_none()
+    // Beside other things, or in a range, it isn't picked, so it isn't left over when those are gone either.
+    for how in [zonu.How.Toggle, .Range] {
+        for (from, to) in [(garden, one), (one, garden), (garden, shed)] {
+            a = whole.clone()
+            a.query = "garden"
+            a.pick(from, .One)
+            a.pick(to, how)
+            assert !a.is_picked(garden) && !a.is_picked(shed)
+            for what in [zonu.Act.Done, .Move { list: zonu.INBOX }, .Delete] { a.update(.Act { what }, mut cmds) }
+            a.update(.Act { what: .Delete }, mut cmds)
+            assert a.book.trash.lists.is_empty() && a.book.lists[a.book.list_ix(garden) ?? 0].done_at.is_some()
+        }
+    }
+    // Chosen alone it goes, with what is in it.
+    a = whole.clone()
+    a.query = "garden"
+    a.pick(shed, .One)
+    a.update(.Act { what: .Delete }, mut cmds)
+    assert a.book.trash.lists.len() == 1 && a.book.list_ix(shed).is_none() && a.book.list_ix(garden).is_some()
+}
+
+test "Back keeps the cursor on a skipped project without picking it for Delete" {
+    for how in [zonu.How.Toggle, .Range, .One] {
+        let a = lived_in()
+        let project = a.book.lists[1].id
+        a.book.lists[1].done_at = .Some(a.minute)
+        for t in mut a.book.todos { if t.list == project { t.done_at = .Some(a.minute) } }
+        let task = a.book.add(todo("Garden plans", zonu.INBOX))
+        zonu.app_tests.tell(mut a, .Search { text: "garden" })
+        if how is .One {
+            // The cursor falls onto the project after the last picked to-do goes away.
+            zonu.app_tests.tell(mut a, .PickAll)
+            zonu.app_tests.tell(mut a, .Act { what: .Delete })
+        } else {
+            a.pick(task, .One)
+            a.pick(project, how)
+        }
+        assert a.cursor == project && !a.is_picked(project)
+        a.go(.Someday)
+        tell(mut a, .Back)
+        assert a.cursor == project && a.targets().is_empty() && a.targets_by_book().is_empty()
+        zonu.app_tests.tell(mut a, .Act { what: .Delete })
+        assert a.book.list_ix(project).is_some() && a.book.trash.lists.is_empty()
+        // A deliberate single pick is still restored.
+        a.pick(project, .One)
+        a.go(.Someday)
+        tell(mut a, .Back)
+        assert a.targets() == [project]
+    }
+}
+
+test "with only a finished project found, ⌘A and Delete leave it and the open to-do alone" {
+    let a = lived_in()
+    let cmds = zonu.tagpicker_tests.none()
+    let home = a.book.make_tag("Home")?
+    a.book.lists[1].done_at = .Some(a.minute)
+    a.book.lists[1].name = "Shed"
+    a.book.lists[1].tags = [home]
+    a.book.todos.retain { t => t.list == zonu.INBOX }
+    let n = a.book.todos.len()
+    a.show(a.book.todos[0].id)
+    for text in ["shed", "#home"] {
+        a.query = text.clone()
+        assert a.visible() == [a.book.lists[1].id]
+        a.update(.PickAll, mut cmds)
+        for what in [zonu.Act.Done, .Star, .Move { list: a.book.lists[2].id }, .Delete] { a.update(.Act { what }, mut cmds) }
+        a.update(.Log { act: .Cancel }, mut cmds)
+        assert a.book.trash_count() == 0 && a.book.todos.len() == n && a.book.lists[1].done_at.is_some() && a.book.lists[1].canceled.is_none()
+        assert !a.book.todos.any({ t => t.is_done() || t.starred || t.list != zonu.INBOX })
+    }
+}
+
+test "closing a to-do that has left the results doesn't pick the finished project after it" {
+    let a = lived_in()
+    let cmds = zonu.tagpicker_tests.none()
+    a.book.lists[1].done_at = .Some(a.minute)
+    let id = a.book.add(todo("Garden hose", zonu.INBOX))
+    a.query = "garden hose"
+    a.book.lists[1].name = "Garden hoses"
+    a.update(.Open { id }, mut cmds)
+    a.book.todos[a.book.todo_ix(id) ?? 0].title = "Water the lawn"
+    // An edit in the app does this.
+    a.found = zonu.search.Kept {}
+    a.update(.Close, mut cmds)
+    assert a.visible() == [a.book.lists[1].id] && a.picked.is_empty()
+}
+
+test "a finished project is offered as a place until it goes to the Logbook" {
+    let a = lived_in()
+    a.book.prefs.log = .ByHand
+    a.book.lists[1].done_at = .Some(a.minute)
+    a.book.lists[1].pending = .Some(.Yes)
+    assert first(a, "garden") == "Garden"
+    a.query = "garden"
+    assert a.project_rows().is_empty()
+    a.book.lists[1].pending = .None
+    a.book.logged = .Some(a.minute)
+    assert first(a, "garden") != "Garden" && a.project_rows() == [a.book.lists[1].id]
 }
 
 test "stepping goes through the sidebar as it is shown and stops at its ends" {
@@ -187,6 +437,25 @@ test "only a pull that begins at the top opens Quick Search" {
     assert a.popup is .None
     tell(mut a, .Pull { by: 20.0, at: 12 * second + 80_000_000 })
     assert a.popup is .Travel && a.finder.value == ""
+}
+
+test "a result that the tag filter hides is shown without it, and Back brings the filter back, less a deleted tag" {
+    let a = lived_in()
+    let (home, shop) = (a.book.make_tag("Home")?, a.book.make_tag("Shop")?)
+    let garden = a.book.lists[1].id
+    a.book.todos[0].tags = [home, shop]
+    a.go(.List { id: garden })
+    a.filter = zonu.tags.Filter { ids: [home, shop] }
+    assert a.visible() == [a.book.todos[0].id]
+    search(mut a, "call the garden")
+    tell(mut a, .Choose { at: 0 })
+    assert a.filter.is_off() && a.is_picked(a.book.todos[1].id) && a.place == .List { id: garden }
+    tell(mut a, .Back)
+    assert a.filter.ids == [home, shop]
+    a.go(.Trash)
+    a.book.tags.retain { t => t.id != shop }
+    tell(mut a, .Back)
+    assert a.place == .List { id: garden } && a.filter.ids == [home]
 }
 
 test "Back shows the same tag under its new name, and passes over one that is gone" {
