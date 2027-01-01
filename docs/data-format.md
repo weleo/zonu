@@ -20,6 +20,11 @@ The shortcut set and individual changes live beside the book in `shortcuts.json`
 keys on another Mac. Restoring a backup leaves the keys alone. A missing or unreadable file gives you the default set.
 If a single saved key is no longer free, only that command goes back to its preset.
 
+`window.json` holds what belongs to this Mac's screen: where the window stood and how large it was, the page it showed, the
+width of the sidebar, whether the toolbar is hidden and whether the window keeps its width when the sidebar changes. It is in no
+backup or export and can be deleted. A damaged file, or one with a page that is gone, only means the usual window and Today.
+Whether the sidebar shows is in `zonu.json` (`side_hidden`).
+
 ## Version 1
 
 Written without line breaks; shown here with some, and with one to-do:
@@ -190,9 +195,11 @@ Editing a to-do, including changing its reminder time, counts as new work.
 The time shown is the local time when the copy was made.
 
 Zonu looks for changes after the window opens and as you work. A separate thread reads the last saved file.
-It makes at most one automatic copy an hour, skips unchanged or empty books and keeps up to sixteen.
-When space is needed it saves the newest copy on each of the last ten days with backups and replaces the
-oldest of the rest. It skips slots it can’t read. It keeps up to two more copies from just before restores. Empty lists of to-dos have two
+While Zonu is running it makes a copy after 24 hours even if nothing has changed. Changes are backed up
+at most once an hour, and the first change after a quiet day at once. Zonu keeps up to sixteen copies of changed books with to-dos. Up to twelve more
+hold unchanged days and books without live to-dos, including projects and the Trash. In each group it
+protects the newest copy on each of the last ten days with backups and replaces the oldest of the rest.
+It skips slots it can’t read. It keeps up to two more copies from just before restores. Empty lists of to-dos have two
 separate restore slots so they never push out a populated book.
 
 The copies live beside `zonu.json`, in `Backups` for Zonu and `Nightly Backups` in the nightly’s own folder.
@@ -215,7 +222,8 @@ Backups wait for a readable save.
 
 Broken JSON, unreadable old fields and damaged collections that could contain to-dos still need recovery.
 If the file’s contents don’t make sense, Zonu puts it aside as `zonu-damaged-….json`, adding a number
-if needed. It offers the newest automatic backup with to-dos first, then the copies from before restores.
+if needed. It offers the newest automatic backup with to-dos first, then copies from before restores with to-dos,
+then automatic copies without live to-dos.
 Cancel leaves the original aside and opens an empty Inbox. The File menu still has the other copies.
 If the Mac won’t let Zonu read the file or put it aside safely, Zonu leaves it alone and stops saving.
 A missing file with backups also brings up recovery, so quitting in the
@@ -227,7 +235,11 @@ one as `zonu.json` in a [scratch folder](testing.md#a-scratch-folder) before usi
 ## Import and export
 
 **File → Export…** writes a complete copy of `zonu.json` or a Markdown document for reading elsewhere.
-Markdown covers the current lists, including completed to-dos. Comments before headings distinguish the Inbox,
+Markdown covers the current lists. Open, completed and canceled to-dos and subtasks use `[ ]`, `[x]` and `[~]`.
+Each to-do tag follows its own indented `<!-- zonu:tag -->` marker, so a comma can be part of the name.
+Copying to the clipboard keeps the boxes and leaves out tag names. Quoted lines such as
+“Canceled” or “Tags: Work” remain part of the note.
+Comments before headings distinguish the Inbox,
 an area’s own to-dos and those in no project from projects with the same names when Zonu reads them back.
 If you write a note with `>` directly under a marked Inbox or No Project heading, Zonu keeps it on a separate
 to-do in that place. Only JSON keeps the Trash, templates and repeat rules.
