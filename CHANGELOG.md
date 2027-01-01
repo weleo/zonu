@@ -36,6 +36,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - AppleScript can filter to-dos with `whose` and change several at once. If one change fails, none of them are saved.
   In Alfred, type `+` to add a to-do with the Zonu workflow.
 - AppleScript shows when a to-do or project was last edited. Set a to-do’s name, notes, project or area to `""` to clear it.
+- Tick off a to-do or a checklist item and you’ll feel a tap on a Force Touch trackpad. New to-dos slide into place,
+  completed ones make way for the next, and Quick Add fades in. With Reduce Motion on, these changes are instant.
 
 ### Fixed
 
