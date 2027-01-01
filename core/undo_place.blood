@@ -1,0 +1,90 @@
+/// What came back or changed. The step in the other direction already names the things involved, including the ones
+/// that just came back (fresh). Read it after walking, so steps need no second set of numbers.
+namespace zonu.undo
+
+struct Affected {
+    rows: Set<u64> = Set.new<u64>()
+    lists: Vec<u64> = []
+    areas: Vec<u64> = []
+}
+
+fn touched<T: Item + std.Storable>(p: Part<T>) -> Vec<u64> {
+    let ids = p.fresh.clone()
+    for x in p.values { ids.push(Item.key(x)) }
+    for s in p.spots { ids.push(s.id) }
+    ids
+}
+
+fn affected(s: Step) -> Affected {
+    let out = Affected {}
+    for c in s.changes {
+        match c {
+            .Todos { p } => out.rows = zonu.set_of(touched(p))
+            .Lists { p } => out.lists = touched(p)
+            .Folders { p } => out.areas = touched(p)
+            .Headings { p } => for h in p.values { out.lists.push(h.list) }
+            // An edit in the Tags window can touch every to-do that has the tag. Stay with the tag.
+            .Tags { .. } => if s.what is .DeleteTag | .MoveTag | .RenameTag | .TagKey | .NewTag { return Affected {} }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn History.affected(h: History, on: bool) -> Affected {
+    if on { affected(h.back[h.back.len() - 1]) } else { affected(h.on[h.on.len() - 1]) }
+}
+
+namespace zonu
+
+/// Prefer what is in front, then where the action was taken, then the home of the first row in book order. A move,
+/// a change of date and a completion can all put it somewhere other than where the action happened.
+fn App.show_step(mut a: zonu.App, trace: zonu.undo.Trace, on: bool) {
+    let changed = a.past.affected(on)
+    let was = trace.here.place
+    let valid = a.is_place(a.place)
+    let to = if a.is_place(was) { was } else { zonu.Place.List { id: zonu.INBOX } }
+    let project = trace.what is .NewList | .EditList | .DeleteList | .CopyList | .FinishProject | .CancelProject | .ReopenProject | .MoveProject | .ToProject
+    if trace.what is .EditFolder | .DeleteArea {
+        for id in changed.areas {
+            if a.book.folder_ix(id).is_some() {
+                let area = zonu.Place.Area { id }
+                if a.place != area || !a.query.is_empty() { a.leave_for(area) }
+                return
+            }
+        }
+    }
+    if project || changed.rows.is_empty() {
+        for id in changed.lists {
+            let .Some(i) = a.book.list_ix(id) else { continue }
+            let .Some(page) = a.book.page_of(i) else { continue }
+            if a.logged_projects().contains(id) { a.select_step([id]); return }
+            if a.place != page || !a.query.is_empty() { a.leave_for(page) }
+            return
+        }
+    }
+    if valid && !changed.rows.is_empty() {
+        let here = [id for id in a.selectable() if changed.rows.contains(id)]
+        if !here.is_empty() { a.select_step(move here); return }
+    }
+    let first = a.book.todos.find_index({ t => changed.rows.contains(t.id) })
+    if first is .Some(i) {
+        let t = a.book.todos[i]
+        let home = a.home_of(t)
+        let there = a.book.list_ix(t.list) is .Some(k) && to.includes(t, a.book.lists[k], a.today, a.book.shelf().keeps(t))
+        let page = if there { to } else { home }
+        a.leave_for(page)
+        if page is .List { .. } && a.book.shelf().has(t) { a.show_done = true }
+        let rows = [id for id in a.selectable() if changed.rows.contains(id)]
+        if !rows.is_empty() { a.select_step(move rows) }
+    } else if !valid { a.leave_for(to) }
+}
+
+fn App.select_step(mut a: zonu.App, move rows: Vec<u64>) {
+    let id = rows[0]
+    if a.open != 0 && !rows.contains(a.open) && a.step_draft.is_empty() && a.blank.is_none() { a.show(0) }
+    a.picked = move rows
+    a.anchor = id
+    a.cursor = id
+    a.reveal_row = id
+}
