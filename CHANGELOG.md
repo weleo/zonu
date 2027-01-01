@@ -31,6 +31,14 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - New projects and areas get their names right where they appear. Click a name on top of a page to change it. Hold ⌘ while
   you click the triangle of an area to open or close all of them, or ⌥⌘ to open only that one.
 - Deleting an area says first how many projects and to-dos go to the Trash with it.
+- Headings divide a project: ⇧⌘N adds one below the selected to-do, and ⌥⇧⌘N puts the selected to-dos under it. Return or a
+  double-click renames a heading.
+- Drag a heading, or press ⌘↑ and ⌘↓, and all its to-dos come along. Drop it on another project in the sidebar to move it
+  there. Above loose to-dos, it takes them over. Headings and to-dos can be selected, moved, copied and deleted together.
+- Right-click a heading to duplicate it, make a project of it, archive it or delete it. Zonu asks what becomes of to-dos
+  that are still open.
+- Copy a heading or a whole project and paste it into another: headings come along with their to-dos. With a heading
+  selected, pasted lines go under it.
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
   name, forgives a slip, and takes you there with Return. Before you type it shows where you were last. ⌘F, the search box
   and pulling a list down with the trackpad open it too.
@@ -101,10 +109,13 @@ Zonu was called Ding until 0.1.0. What that version had is in
   the rest. ⌃Escape shows everything again.
 - The results for a tag also name the projects that have it, even with nothing to do in them. Quick Search finds a tag that
   is only a `#word` in older titles by its name, and a right-click on the heading of a folder or list opens its menu, with Tags….
+- Search results and the Trash can be filtered by tag, too. In an open to-do, click a tag to choose it, press Delete to take it
+  away, or double-click it to open the picker.
 - Window → Tags (⌃⌘T) shows all tags as a tree. Rename, move, nest and delete them there; to-dos keep up with every change.
 - Give a tag a letter or digit in Window → Tags: right-click it and choose Set key…. ⌃ with that key gives the tag to
   what you selected or takes it away, and ⌃⌥ with it shows only what has the tag.
 - AppleScript renames tags as the Tags window does, also where Trash or a repeating to-do has them.
+- AppleScript can delete a tag that is in use, with the tags under it. ⌘Z brings them back everywhere.
 - ⌘↑ and ⌘↓ move what you selected up or down in Today, Anytime, Someday, areas and starred to-dos too, each to-do within
   its own project.
 - Shortcuts suit your keyboard: where no key types a character such as [ or /, the key in its place does the job. Settings →
