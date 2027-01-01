@@ -15,6 +15,11 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 - Plan to-dos in Today, Upcoming, Anytime or Someday, and use ⌘1 to ⌘6 to jump from Inbox through Logbook.
 - ⌘D duplicates the selected to-dos right below the originals. A copy starts open, without the repeat.
+- Drop to-dos on any list in the sidebar: Today, Someday, an area, the Trash and all the others. Projects go there too, and
+  what is in the Trash comes back out that way.
+- To-dos planned for later can be dragged into order too, by themselves or together with others.
+- ⌥↑ and ⌥↓ go to the first and last to-do, ⌥⌘↑ and ⌥⌘↓ move to-dos to the top or bottom, and ⌘A picks the section before
+  the whole page.
 - ⌘L shows the selected to-do in its project or area.
 - Folders are now areas, and lists are projects. An area has a page with its projects and its own to-dos, and what is for
   later stays folded at its foot. Every page has its name on top.
@@ -35,6 +40,10 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
 - Select text in another app and choose Services → Add to Zonu. It becomes a to-do in your Inbox, with a link to where it’s
   from if that app gives one, as Safari does.
+- Drop text, links, messages and files from other apps between two to-dos, on a list or, for files, on Zonu in the Dock.
+  They become new to-dos. A file dropped on a to-do is still added to it.
+- Copied to-dos keep everything when you paste them in Zonu: dates, tags, stars, notes, comments and files. ⌥⌘V moves them
+  instead.
 - Share to-dos with other apps through the Mac’s share menu: right-click them, or choose File → Share….
 - Control-click Zonu in the Dock for Quick Add, a new to-do, and Today, Inbox and Upcoming.
 - Choose what the number on the Dock icon counts in Settings → Notifications: Today, overdue, Today and Inbox, or nothing.
