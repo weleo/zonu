@@ -65,6 +65,50 @@ test "the undo gate dates only the edited rows and undo restores the previous st
     assert a.book.todos[1].changed == .Some(a.minute - 3)
 }
 
+test "what the clock does by itself is no edit, and no edit of something else takes it for one" {
+    let a = fresh()
+    a.book.prefs.add_on_top = false
+    a.book.prefs.star_on_top = false
+    a.book.prefs.log = .Daily
+    let done = type_in(mut a, "Done")
+    let rings = a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Rings", created: NOW, remind: .Some(NOW + 2000), repeat: .Some(zonu.Repeat { every: .Day }), due: .Some(TODAY + 1) })
+    a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Comes", created: NOW, when: .Some(.Day { day: TODAY + 1 }) })
+    let other = type_in(mut a, "Other")
+    a.arrivals()
+    a.minute += 1
+    tell(mut a, .Done { id: done })
+    let dates = [t.changed for t in a.book.todos]
+    assert dates == [.Some(NOW + 1), .None, .None, .None] && a.book.todos[0].pending.is_some()
+    a.today += 1
+    a.minute = NOW + 2000
+    tell(mut a, .Tick)
+    assert a.book.todos[0].pending.is_none() && a.book.todos[1].reminded && a.book.todos[2].fresh.is_some()
+    assert [t.changed for t in a.book.todos] == dates
+    tell(mut a, .Star { id: other })
+    dates[3] = .Some(a.minute)
+    assert [t.changed for t in a.book.todos] == dates
+    a.minute += 1
+    tell(mut a, .Notice { id: rings, at: NOW + 2000, act: .Later { minutes: 15 } })
+    assert a.can_undo() && [t.changed for t in a.book.todos] == dates
+    // To the Trash and back is no edit either, and neither is its place in the list.
+    tell(mut a, .Delete { id: other })
+    tell(mut a, .Past { act: .Back })
+    assert [t.changed for t in a.book.todos] == dates
+}
+
+test "an imported project keeps the dates of its file, also that nobody knows when it was made" {
+    let file = zonu.Book.new()
+    file.add_list("Old")
+    file.lists[file.list_ix(file.add_list("Older")) ?? 0].changed = .Some(NOW - 9)
+    let a = fresh()
+    tell(mut a, .Exchange { act: .Take { found: [zonu.import.Found { kind: .Zonu, book: move file }] } })
+    assert a.can_undo() && [l.created for l in a.book.lists] == [.None, .None, .None] && [l.changed for l in a.book.lists] == [.None, .None, .Some(NOW - 9)]
+    let old = a.book.lists[1].id
+    tell(mut a, .ListDelete { id: old })
+    tell(mut a, .Log { act: .PutBack { id: old } })
+    assert a.book.list_ix(old) is .Some(i) && a.book.lists[i].created.is_none() && a.book.lists[i].changed.is_none()
+}
+
 /// Called by the existing sweep of every editing message. Ignore shifts in
 /// position, and compare the contents without using the date as evidence.
 fn check_dates(before: zonu.Book, after: zonu.Book, minute: i64) {
@@ -74,6 +118,8 @@ fn check_dates(before: zonu.Book, after: zonu.Book, minute: i64) {
         let value = t.clone()
         value.changed = old.changed
         value.pending = old.pending
+        // That it rang is the clock's, and a snooze of a repeat or a start day is kept beside the book.
+        if value.remind == old.remind { value.reminded = old.reminded }
         assert t.changed == (if old == value { old.changed } else { .Some(minute) })
     }
     for l in after.lists {
