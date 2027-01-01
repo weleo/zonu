@@ -1,0 +1,74 @@
+namespace zonu.mcp
+
+/// What comes back for a line, or "ask TOOL ARGUMENTS", or nothing.
+fn say(mut s: Session, line: str) -> str {
+    match s.take(line) {
+        .Silent => ""
+        .Say { line: said } => { assert (try std.json.Doc.parse(said)).is_ok(); said.clone() }
+        .Ask { ask } => "ask ${ask.tool} ${ask.arguments}"
+    }
+}
+
+const META: str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}"#
+
+fn code(line: str) -> i64 {
+    let .Ok(doc) = try std.json.Doc.parse(line) else { return 0 }
+    let .Some(e) = doc.root().get("error") else { return 0 }
+    if e.get("code") is .Some(c) { c.as_i64() ?? 0 } else { 0 }
+}
+
+test "a client of today needs no greeting, and says its version each time" {
+    let s = Session {}
+    let found = say(mut s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{$META}}")
+    assert found.contains(r#""supportedVersions":["2026-07-28""#) && found.contains(r#""resultType":"complete""#) && found.contains(r#""id":1"#)
+    let list = say(mut s, "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"tools/list\",\"params\":{$META}}")
+    assert list.contains(r#""id":"a""#) && list.contains(r#""ttlMs":"#) && list.contains(r#""name":"batch_json""#)
+    for hidden in ["empty_trash", "run_script", "open_url"] { assert !list.contains(hidden) }
+    assert say(mut s, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{$META,\"name\":\"get_item\",\"arguments\":{\"id\":\"7\"}}}") == r#"ask get_item {"id":"7"}"#
+    // Without its version, or with one that nobody knows.
+    assert code(say(mut s, r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#)) == -32602
+    let other = say(mut s, r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2031-01-01"}}}"#)
+    assert code(other) == -32022 && other.contains(r#""requested":"2031-01-01""#)
+}
+
+test "an older client greets first and gets its own version" {
+    for (asked, given) in [("2025-06-18", "2025-06-18"), ("2024-11-05", "2024-11-05"), ("1999-01-01", "2025-11-25")] {
+        let s = Session {}
+        let hello = say(mut s, "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"$asked\",\"capabilities\":{},\"clientInfo\":{\"name\":\"x\",\"version\":\"1\"}}}")
+        assert hello.contains("\"protocolVersion\":\"$given\"") && !hello.contains("resultType")
+        assert say(mut s, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#) == ""
+        assert say(mut s, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#) == r#"{"jsonrpc":"2.0","id":1,"result":{}}"#
+        assert say(mut s, r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_tags"}}"#) == "ask list_tags {}"
+        assert say(mut s, r#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"zonu://list/today"}}"#).starts_with("ask list_items ")
+    }
+}
+
+test "what isn't the protocol is answered as such and never reaches the app" {
+    let s = Session { legacy: true }
+    let odd: [(str, i64); 14] = [
+        ("{", -32700), ("[]", -32600), ("null", -32600), (r#"{"id":1,"method":"ping"}"#, -32600), (r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#, -32600)
+        (r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#, -32600), (r#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#, -32600), (r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}"#, -32600)
+        (r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":[]}"#, -32602), (r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_item","arguments":[1]}}"#, -32602)
+        (r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rm"}}"#, -32602), (r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_item","name":"delete_item"}}"#, -32602)
+        (r#"{"jsonrpc":"2.0","id":1,"method":"shutdown"}"#, -32601), (r#"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"file:///etc/passwd"}}"#, -32002)
+    ]
+    for (line, wanted) in odd {
+        let said = say(mut s, line)
+        assert code(said) == wanted
+    }
+    assert code(say(mut s, "${"[".repeat(3000)}${"]".repeat(3000)}")) == -32700
+    assert code(say(mut s, "\"${"x".repeat(MOST_LINE)}\"")) == -32700
+    for quiet in ["", "  ", r#"{"jsonrpc":"2.0","method":"anything"}"#, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#] { assert say(mut s, quiet) == "" }
+    // A line of its own: nothing in an answer may end it early.
+    let .Ask { ask } = s.take(r#"{"jsonrpc":"2.0","id":"q\n\"","method":"tools/call","params":{"name":"get_item","arguments":{"id":"7"}}}"#) else { assert false; return }
+    let told = ask.answer(zonu.assistant.Answer { result: "{\"title\":\"a\\n\\\"b\"}" })
+    assert !told.contains("\n") && told.contains(r#""id":"q\n\"""#) && told.contains(r#""isError":false"#)
+    let refused = ask.answer(zonu.assistant.Answer { fault: .Some(zonu.assistant.Fault { code: .Busy }) })
+    assert refused.contains(r#""isError":true"#) && code(refused) == 0
+}
+
+test "assistant access caps even a padded MCP request at 512 KiB" {
+    let s = Session {}
+    let line = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#
+    assert code(say(mut s, "${" ".repeat(zonu.assistant.MOST_ASKED)}$line")) == -32700
+}
