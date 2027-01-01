@@ -122,8 +122,8 @@ pub struct Engine {
     priv before: Option<Picture> = .None
     /// The untouched examples were left out when this device joined, and that can still be taken back.
     priv clears: bool = false
-    /// What was done in the book since this device began to join. Nothing once it has.
-    priv since: Option<Since> = .None
+    /// What this device had when it began to join is on the disk.
+    priv is_based: bool = false
     /// What was to be known once a book was written, when neither that one nor the one before is there.
     priv plan: Option<Replica> = .None
     priv is_weighed: bool = false
@@ -165,6 +165,8 @@ pub fn Engine.open(secret: [u8; 16]) -> Engine needs { Vault, Shelf } fails { No
             return Engine { replica: move r, keys: move keys }
         }
         let known = !r.joined
+        // Another book than the one that began to join. Its numbers may mean something else, so joining begins anew.
+        r.since = .None
         return Engine { replica: move r, keys: move keys, known, plan: move plan }
     }
     Engine { replica: Replica { node: fresh_node()? }, keys: move keys, plan: move plan }
@@ -216,7 +218,7 @@ pub fn Engine.look(mut e: Engine, mut b: zonu.Book, choice: Choice, now_ms: u64,
             .Send => e.waits = true
             .Join => {
                 e.replica.part_all()
-                e.since = .None
+                e.is_based = false
                 e.plan = .None
                 e.owes = true
                 e.dirty = true
@@ -227,9 +229,7 @@ pub fn Engine.look(mut e: Engine, mut b: zonu.Book, choice: Choice, now_ms: u64,
         e.known = true
     }
     if !e.replica.joined {
-        let since = std.mem.replace(mut e.since, .None) ?? Since.new(b)
-        since.look(b)
-        e.since = .Some(move since)
+        if e.replica.follow_since(b) { e.owes = true; e.dirty = true }
     }
     if !e.replica.joined || e.waits { return .On }
     e.heed(mut b, now_ms) catch { NoVault { .. } => return .Trouble, NoClock { .. } => return .Clock }
@@ -265,7 +265,6 @@ priv fn Engine.heed(mut e: Engine, mut b: zonu.Book, now_ms: u64) needs { Vault 
     if e.clears { e.clear_examples(mut b) }
     let free = b.next_id
     let found = e.replica.observe(mut b, now_ms)?
-    if e.replica.keep_latest(now_ms)? { found = true }
     if b.next_id != free { e.moved = true }
     if !found { return }
     // Somebody may have gone on in a next one that went elsewhere, before the book showed that.
@@ -408,6 +407,11 @@ priv fn Engine.firm_up(mut e: Engine) -> bool needs { Shelf } {
 /// The next thing to ask the server.
 pub fn Engine.ask(mut e: Engine, b: zonu.Book) -> Option<Ask> needs { Vault, Shelf } {
     if e.replica.deleted || !e.known { return .None }
+    if !e.replica.joined && !e.is_based {
+        // Before the first answer changes anything, or what is done until the last one couldn't be told from what was there.
+        if !e.keep(b) { return .None }
+        e.is_based = true
+    }
     if e.phase is .Pull {
         if !e.waits {
             let packed = e.replica.pack(e.keys) catch { NoVault { .. } => return .None }
@@ -580,9 +584,7 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
         try { Shelf.set_aside(b)? } catch { std.sys.IoError { .. } => return .Trouble }
         // Whoever comes second has to-dos already, and needs no examples.
         if e.replica.cursor > 0 { e.clear_examples(mut b) }
-        let since = std.mem.replace(mut e.since, .None) ?? Since.new(b)
-        if e.replica.cursor > 0 { let _ = leave_examples(mut since.book) }
-        e.replica.meet(mut since, b, now_ms)?
+        e.replica.meet(b, now_ms)?
         e.replica.joined = true
         e.loose = true
         e.heed(mut b, now_ms)?
@@ -598,7 +600,6 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
         e.loose = true
         e.heed(mut b, now_ms)?
     }
-    if !is_quiet && e.replica.keep_latest(now_ms)? { e.dirty = true }
     if !e.settle(mut b, minute) { return .Trouble }
     if e.full {
         if !e.relieved && e.replica.is_complete() {

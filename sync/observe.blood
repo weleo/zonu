@@ -57,6 +57,8 @@ pub struct Replica {
     priv dice: Dice = Dice {}
     /// The window shows Today as one list, which nobody chose, and the others have never said how. See `meet_settings`.
     priv ungrouped: bool = false
+    /// What was done in the book since this device began to join. Nothing once it has.
+    priv since: Option<Since> = .None
     /// During the first look, only exact twins may take the ids already in the state.
     priv pair_limit: u64 = 0
     /// Counts the looks at the book since Zonu started.
@@ -500,12 +502,11 @@ pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool ne
     // What is planned in the Inbox shows in a list that may be new.
     if r.unfiled is .None && b.loose_id(0).is_some() { r.pair_loose() }
     let reopened = r.reopened(b, seats.at)
-    let shelf = b.shelf()
     let back = Set.new<u64>()
     for l in b.lists { if r.ordinary(l.id, mut p) { back.insert(l.id) } }
     for k in seats.order {
         let i = seats.at[k]
-        r.compare(all.at(k), if k < b.todos.len() { wait_of(shelf, all.at(k)) } else { all.at(k).pending }, i, seats.from.lookup(i), mut p)?
+        r.compare(all.at(k), i, seats.from.lookup(i), mut p)?
         if k < b.todos.len() && r.state.all[i].extended() && r.ordinary(all.at(k).id, mut p) { back.insert(all.at(k).id) }
     }
     if !back.is_empty() { r.put_back(b.headings, b.todos, back, mut p) }
@@ -521,6 +522,7 @@ pub fn Replica.observe(mut r: Replica, mut b: zonu.Book, now_ms: u64) -> bool ne
         e.copied = false
     }
     r.pair_limit = 0
+    r.since = .None
     if !p.used { return false }
     r.clock = p.stamp.hlc
     r.issued = p.stamp.hlc
@@ -539,7 +541,6 @@ priv fn Replica.seat_lists(mut r: Replica, b: zonu.Book, mut p: Pen) needs { Vau
 }
 
 priv fn Replica.compare_lists(mut r: Replica, b: zonu.Book, mut p: Pen) {
-    let shelf = b.shelf()
     for l in b.lists {
         let i = if l.id == zonu.INBOX {
             if r.state.find(LIST, INBOX) is .None && l == (zonu.List { id: zonu.INBOX, name: l.name.clone() }) { continue }
@@ -553,14 +554,14 @@ priv fn Replica.compare_lists(mut r: Replica, b: zonu.Book, mut p: Pen) {
             k
         }
         let template = r.link_to(l.template ?? 0, LIST)
-        r.state.all[i].hold_list(l, wait_of_list(shelf, l), template, mut p)
+        r.state.all[i].hold_list(l, template, mut p)
         r.hold_more(i, l.more, mut p)
         if l.rule is .Some(x) { r.hold_more(i, x.more, mut p, RULE_MORE) }
         r.hold_tags(l.id, l.tags, mut p)
     }
 }
 
-priv fn Replica.compare(mut r: Replica, t: zonu.Todo, wait: Option<zonu.Mark>, i: u64, from: Option<u64>, mut p: Pen) needs { Vault } fails { NoVault } {
+priv fn Replica.compare(mut r: Replica, t: zonu.Todo, i: u64, from: Option<u64>, mut p: Pen) needs { Vault } fails { NoVault } {
     let list = r.list_ref(t.list)
     let anew = r.state.all[i].anew
     let next = r.link_to(t.next, TODO)
@@ -571,7 +572,7 @@ priv fn Replica.compare(mut r: Replica, t: zonu.Todo, wait: Option<zonu.Mark>, i
     r.state.all[i].hold_flag(STARRED, t.starred, mut p)
     r.state.all[i].hold_stop(t, mut p)
     r.state.all[i].hold_int(CREATED, t.created, mut p)
-    r.state.all[i].hold_state(t.done_at, t.canceled, wait, mut p)
+    r.state.all[i].hold_state(t.done_at, t.canceled, t.pending, mut p)
     r.state.all[i].hold_due(t, mut p)
     r.state.all[i].hold_series(t.repeat, t.due, mut p)
     r.state.all[i].hold_remind(t.when, t.remind, mut p)
@@ -596,8 +597,9 @@ priv fn Replica.compare(mut r: Replica, t: zonu.Todo, wait: Option<zonu.Mark>, i
         r.hold_more(i, t.more, mut p)
     }
     r.hold_tags(t.id, t.tags, mut p)
-    // A twin may lead to two different copies. Keep the original link and show it here too.
-    if i < r.pair_limit && r.state.all[i].link(NEXT) != next {
+    // A twin may lead to two different copies. Keep the original link and show it here too. But if somebody completed it while
+    // this device was joining, the link is new.
+    if i < r.pair_limit && r.had_link(t) && r.state.all[i].link(NEXT) != next {
         r.state.all[i].settle(NEXT, .Some(ref_value(next)))
         r.state.all[i].fresh = true
     } else { r.state.all[i].hold_ref(NEXT, next, mut p) }

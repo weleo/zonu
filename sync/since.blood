@@ -1,47 +1,95 @@
 /// What somebody does while this device joins. That begins when sync is turned on, and the first answer may take a while. So
 /// the book as it was then is the one that is compared with what the others have, and everything after that is an edit, also
-/// if it only was changed and changed back. If Zonu quits before the first answer, joining begins anew with the next start.
+/// if it only was changed and changed back. All of this is in the file of sync, in step with the book as everything there. So
+/// if Zonu quits before the last answer, the next start goes on with the same joining.
 namespace zonu.sync
 
 struct Since {
-    /// When it began.
+    /// When it began, and the same as text for the file.
     book: zonu.Book
-    /// At the last look.
-    last: zonu.Book
+    text: str
+    /// At the last look since Zonu started.
+    last: Option<zonu.Book> = .None
     /// What was changed at any time since, even if it is as before now.
     settings: Set<u32> = Set.new<u32>()
     calendars: Set<str> = Set.new<str>()
     /// To-dos and lists that were finished or opened again.
     finishes: Set<u64> = Set.new<u64>()
+    /// Where each to-do led when it began. Only for the first look after joining.
+    links: Map<u64, u64> = Map.new<u64, u64>()
 }
 
-fn Since.new(b: zonu.Book) -> Since { Since { book: b.clone(), last: b.clone() } }
+/// Whether anything is to be saved.
+fn Replica.follow_since(mut r: Replica, b: zonu.Book) -> bool {
+    let .Some(s) = std.mem.replace(mut r.since, .None) else {
+        r.since = .Some(Since { book: b.clone(), text: std.json.encode(b), last: .Some(b.clone()) })
+        return true
+    }
+    let any = s.look(b)
+    r.since = .Some(move s)
+    any
+}
 
-fn Since.look(mut s: Since, b: zonu.Book) {
-    if s.last == b { return }
-    for no in SETTINGS { if setting(s.last, no) != setting(b, no) { s.settings.insert(no) } }
-    for name in s.last.calendars { if !b.calendars.contains(name) { s.calendars.insert(name.clone()) } }
-    for name in b.calendars { if !s.last.calendars.contains(name) { s.calendars.insert(name.clone()) } }
-    let had = Map.with_capacity<u64, Option<i64>>(s.last.todos.len() + s.last.lists.len())
-    for t in s.last.todos { had.insert(t.id, t.done_at) }
-    for l in s.last.lists { had.insert(l.id, l.done_at) }
+priv fn Since.look(mut s: Since, b: zonu.Book) -> bool {
+    let old = std.mem.replace(mut s.last, .None)
+    // After a start this is the book that was saved together with all this.
+    let .Some(last) = move old else { s.last = .Some(b.clone()); return false }
+    if last == b { s.last = .Some(move last); return false }
+    for no in SETTINGS { if setting(last, no) != setting(b, no) { s.settings.insert(no) } }
+    for name in last.calendars { if !b.calendars.contains(name) { s.calendars.insert(name.clone()) } }
+    for name in b.calendars { if !last.calendars.contains(name) { s.calendars.insert(name.clone()) } }
+    let had = Map.with_capacity<u64, Option<i64>>(last.todos.len() + last.lists.len())
+    for t in last.todos { had.insert(t.id, t.done_at) }
+    for l in last.lists { had.insert(l.id, l.done_at) }
     for t in b.todos { if had.lookup(t.id) is .Some(at) && at != t.done_at { s.finishes.insert(t.id) } }
     for l in b.lists { if had.lookup(l.id) is .Some(at) && at != l.done_at { s.finishes.insert(l.id) } }
-    s.last = b.clone()
+    s.last = .Some(b.clone())
+    true
+}
+
+fn Since.encode(s: Since, mut b: std.bytes.Bytes) {
+    put_bytes(mut b, std.bytes.of_str(s.text))
+    put_u(mut b, s.settings.len())
+    for no in s.settings.items_view() { put_u(mut b, no.to_u64()) }
+    put_u(mut b, s.calendars.len())
+    for name in s.calendars.items_view() { put_bytes(mut b, std.bytes.of_str(name)) }
+    put_u(mut b, s.finishes.len())
+    for id in s.finishes.items_view() { put_u(mut b, id) }
+}
+
+fn Since.decode(mut r: std.bytes.Reader) -> Since fails { std.Malformed } {
+    let text = get_text(mut r)?
+    let .Some(book) = zonu.store.parse(text) else { fail bad(r) }
+    let s = Since { book: move book, text: move text }
+    for _ in 0..get_count(mut r, std.u64.MAX)? { s.settings.insert(get_u(mut r)?.to_u32()) }
+    for _ in 0..get_count(mut r, std.u64.MAX)? { s.calendars.insert(get_text(mut r)?) }
+    for _ in 0..get_count(mut r, std.u64.MAX)? { s.finishes.insert(get_u(mut r)?) }
+    s
 }
 
 /// Puts what this device has beside what the others have. The first look at `b` comes after this.
-fn Replica.meet(mut r: Replica, mut s: Since, b: zonu.Book, now_ms: u64) fails { NoClock } {
+fn Replica.meet(mut r: Replica, b: zonu.Book, now_ms: u64) fails { NoClock } {
     let p = r.pen(now_ms)?
-    mark_waiting(mut s.book)
+    let _ = r.follow_since(b)
+    let .Some(s) = std.mem.replace(mut r.since, .None) else { return }
+    if r.cursor > 0 { let _ = leave_examples(mut s.book) }
     r.pair(s.book)
+    let away = apart(s.book)
     if r.cursor > 0 {
         r.meet_settings(s.book)
         r.meet_marks(s.book, mut p)
-        r.meet_marks(apart(s.book), mut p)
+        r.meet_marks(away, mut p)
         r.insist(s, b, mut p)
     }
-    let _ = r.put_down(p)
+    for t in s.book.todos { s.links.insert(t.id, t.next) }
+    for t in away.todos { s.links.insert(t.id, t.next) }
+    r.since = .Some(move s)
+    r.put_down(p)
+}
+
+/// Whether it led to the same one before somebody did anything.
+fn Replica.had_link(r: Replica, t: zonu.Todo) -> bool {
+    match r.since { .Some(s) => s.links.lookup(t.id) is .Some(id) && id == t.next, .None => true }
 }
 
 /// Before the first look at `b`, which finds everything else: what was changed, even if it is as it was when this began.

@@ -1,0 +1,244 @@
+/// Zonu quits while it joins, a weekly to-do is completed while it joins, and the Logbook after Undo. From the review.
+namespace zonu.sync
+
+test "saving or quitting before the first reply cannot turn edits into duplicates" {
+    let ok = true
+    for action in 0..5u64 { for reset in 0..3u64 {
+        provide { std.sys.MemFs, Pretend(751) } {
+            let s = Server {}
+            let b = zonu.Book.new()
+            let _ = b.set_log(.ByHand, MONDAY)
+            let home = b.add_list("Home")
+            let t = b.add(zonu.Todo { list: home, due: .Some(MONDAY), remind: .Some(NOON+60), ..todo("Paint") })
+            if action == 2 || action == 3 { b.toggle_done(t, MONDAY, NOON) }
+            let a = device("a", b.clone())?
+            if action == 3 { assert a.book.log_all() }
+            a.done(mut s)?
+            let d = mac("d", b)?
+            d.arrive(mut s)?
+            assert d.answer.is_some()
+            match action {
+                0 => d.book.todos[0].title = "Paint blue"
+                1 => { let _ = d.book.trash_all([t], NOON+2, mut zonu.Deletions.new(.Some(7))) }
+                2 => d.book.toggle_done(t, MONDAY, NOON)
+                3 => {
+                    d.book.toggle_done(t, MONDAY, NOON)
+                    d.edited()
+                    d.work()
+                    d.book.toggle_done(t, MONDAY, NOON)
+                    assert d.book.has_waiting()
+                }
+                _ => { let _ = d.book.add(todo("New")) }
+            }
+            d.edited()
+            d.work()
+            assert d.worker.book == d.book
+            if reset != 0 {
+                let saved = d.book.clone()
+                if reset == 1 {
+                    provide { Folder(d.dir, 0) } { d.worker.hear(.Leave, d.moment()) }
+                    assert d.worker.news.any({ x => x is .Gone { saved: true } })
+                } else { d.save() }
+                d = mac_from("d", NOW+30_000)?
+                assert d.book == saved
+            }
+            let ds: Vec<Mac> = [move d]
+            settle_all(mut ds, mut s)?
+            a.done(mut s)?
+            let z = device("z", zonu.Book.new())?
+            z.done(mut s)?
+            let titles = [t.title.clone() for t in z.book.todos]
+            let gone = z.book.trash.todos.len()
+            let done = [1u64 for t in z.book.todos if t.is_done()].len()
+            let wait = z.book.has_waiting()
+            let rings = z.book.take_reminders(NOON+60).len()
+            let calm = ds[0].is_calm()
+            assert calm
+            let fine = match action {
+                0 => z.count("Paint blue") == 1 && z.count("Paint") == 0 && rings == 1
+                1 => gone == 1 && z.count("Paint") == 0 && rings == 0
+                2 => z.count("Paint") == 1 && done == 0
+                3 => z.count("Paint") == 1 && wait
+                _ => z.count("Paint") == 1 && z.count("New") == 1
+            }
+            ok = ok && fine
+        }
+    } }
+    assert ok
+}
+
+
+test "a durable rename also survives a restart between pages of the initial download" {
+    let fine = true
+    for restart in [false,true] {
+        provide { std.sys.MemFs, Pretend(755) } {
+            let s = Server { page: 1 }
+            let b = zonu.Book.new()
+            let id = b.add_list("House")
+            let _ = b.add(zonu.Todo { list: id, remind: .Some(NOON+60), ..todo("Paint") })
+            let a = device("a",b.clone())?
+            a.done(mut s)?
+            a.book.prefs.theme = .Dark
+            a.done(mut s)?
+            assert s.head > 1
+            let d = mac("d", b)?
+            d.arrive(mut s)?
+            d.answered()
+            d.work()
+            assert !d.worker.engine.replica.joined && d.worker.engine.replica.cursor == 1
+            d.book.todos[0].title = "Paint blue"
+            d.edited()
+            d.work()
+            d.save()
+            if restart {
+                let old = d.book.clone()
+                d = mac_from("d", NOW+45_000)?
+                assert d.book == old
+            }
+            let ds: Vec<Mac> = [move d]
+            settle_all(mut ds,mut s)?
+            a.done(mut s)?
+            let z = device("z",zonu.Book.new())?
+            z.done(mut s)?
+            let titles = [t.title.clone() for t in z.book.todos]
+            let rings = z.book.take_reminders(NOON+60).len()
+            assert ds[0].is_calm()
+            fine = fine && titles == ["Paint blue"] && rings == 1
+        }
+    }
+    assert fine
+}
+
+test "a saved edit after the initial merge is not doubled on a restart" {
+    provide { std.sys.MemFs, Pretend(756) } {
+        let s = Server {}
+        let b = zonu.Book.new()
+        let _ = b.add(todo("Paint"))
+        let a = device("a", b.clone())?
+        a.book.prefs.theme = .Dark
+        a.done(mut s)?
+        let d = joining(b,mut s)?
+        assert d.book.prefs.theme is .System && d.worker.book.prefs.theme is .Dark
+        d.book.todos[0].title = "Paint blue"
+        d.edited()
+        d.work()
+        d.save()
+        d = mac_from("d", NOW+30_000)?
+        assert d.book.todos.len() == 1 && d.book.todos[0].title == "Paint blue"
+        let ds: Vec<Mac> = [move d]
+        settle_all(mut ds,mut s)?
+        a.done(mut s)?
+        let z = device("z",zonu.Book.new())?
+        z.done(mut s)?
+        let titles = [t.title.clone() for t in z.book.todos]
+        assert ds[0].is_calm() && titles == ["Paint blue"] && z.book.prefs.theme is .Dark
+    }
+}
+
+fn cutoff_input(mut a: zonu.App, move msg: zonu.Msg) {
+    let cmds = ui.Cmds.new<zonu.Msg>()
+    a.update(move msg, mut cmds)
+}
+
+test "after Undo the same Put Back or Import has the same result on either Mac" {
+    let ok = true
+    for restore in [true,false] {
+        let outcomes: Vec<bool> = []
+        for here in [true,false] {
+            provide { std.sys.MemFs, Pretend(759) } {
+                let s = Server {}
+                let b = zonu.Book.new()
+                let _ = b.set_log(.ByHand,MONDAY)
+                let from = zonu.Book.new()
+                let _ = from.add(zonu.Todo { done_at: .Some(NOON), ..todo("Imported") })
+                let clock = zonu.import.Here { lang: .En, now: zonu.dates.Now { minute: NOON+7 }, zones: [(0,0)] }
+                let found = zonu.import.read("Zonu.json",std.bytes.of_str(std.json.encode(from)),clock)?
+                if restore {
+                    zonu.import.merge(mut b, [found.clone()])
+                    assert !b.has_waiting()
+                    let id = b.todos[0].id
+                    let _ = b.trash_all([id], NOON+1, mut zonu.Deletions.new(.Some(8)))
+                }
+                let t = b.add(todo("Late"))
+                b.toggle_done(t, MONDAY, NOON+5)
+                let a = device("a",move b)?
+                let y = device("y",zonu.Book.new())?
+                a.agree(mut y,mut s)?
+                let app = zonu.App { book: a.book.clone(), minute: NOON+6, today: MONDAY }
+                cutoff_input(mut app, .Log { act: .All })
+                a.book = app.book.clone()
+                a.agree(mut y,mut s)?
+                assert a.book == app.book && logs(y.book,"Late")
+                cutoff_input(mut app, .Past { act: .Back })
+                a.book = move app.book
+                a.agree(mut y,mut s)?
+                assert comparable(a.book) == comparable(y.book) && !logs(a.book,"Late") && !logs(y.book,"Late")
+                let d = zonu.App { book: if here { a.book.clone() } else { y.book.clone() }, today: MONDAY, minute: NOON+7 }
+                if restore {
+                    let target = d.book.trash.todos[0].todo.id
+                    cutoff_input(mut d,.Log { act: .PutBack { id: target } })
+                } else { cutoff_input(mut d,.Exchange { act: .Take { found: [move found] } }) }
+                assert d.book.trash.todos.is_empty() && d.book.todos.len() == 2
+                if here { a.book = move d.book } else { y.book = move d.book }
+                a.agree(mut y,mut s)?
+                let z = device("z",zonu.Book.new())?
+                z.done(mut s)?
+                let x = logs(a.book,"Imported")
+                let v = logs(y.book,"Imported")
+                let w = logs(z.book,"Imported")
+                assert z.count("Imported") == 1 && x == w && v == w
+                outcomes.push(w)
+            }
+        }
+        ok = ok && outcomes[0] == outcomes[1]
+    }
+    assert ok
+}
+
+test "unticking a repeat ticked while joining never leaves two repeating rows" {
+    let ok = true
+    for theme in [false,true] { for edit in [false,true] { for before in [false,true] {
+        provide { std.sys.MemFs, Pretend(762) } {
+            let s = Server {}
+            let b = zonu.Book.new()
+            let t = b.add(zonu.Todo { due: .Some(MONDAY), repeat: .Some(zonu.Repeat { every: .Week }), ..todo("Water") })
+            let a = device("a", b.clone())?
+            if theme { a.book.prefs.theme = .Dark }
+            a.done(mut s)?
+            let d = mac("d",b)?
+            d.arrive(mut s)?
+            assert d.answer.is_some()
+            if !before { d.answered(); d.work() }
+            d.book.toggle_done(t,MONDAY,NOON)
+            assert d.book.todos.any({ t => t.is_done() && t.next != 0 })
+            d.edited()
+            d.work()
+            if edit {
+                for x in mut d.book.todos { if !x.is_done() { x.note = "Use blue pot" } }
+                d.edited()
+                d.work()
+            }
+            let ds: Vec<Mac> = [move d]
+            settle_all(mut ds,mut s)?
+            a.done(mut s)?
+            assert ds[0].is_calm()
+            let linked = a.book.todos.any({ x => x.is_done() && x.next != 0 })
+            let index = a.book.todos.find_index({ x => x.is_done() }) ?? 999
+            let id = a.book.todos[index].id
+            a.book.toggle_done(id, MONDAY, NOON+1)
+            a.done(mut s)?
+            let z = device("z",zonu.Book.new())?
+            z.done(mut s)?
+            let n = z.count("Water")
+            let open = [x.id for x in z.book.todos if x.repeat.is_some() && !x.is_done()].len()
+            let note = z.book.todos.any({ x => x.note == "Use blue pot" })
+            a.book.toggle_done(id, MONDAY, NOON+2)
+            a.done(mut s)?
+            z.done(mut s)?
+            let re = z.count("Water")
+            let upcoming = [x.id for x in z.book.todos if x.due == .Some(MONDAY+7) && !x.is_done()].len()
+            ok = ok && linked && open == 1 && note == edit && n == (if edit { 2 } else { 1 }) && re == 2 && upcoming == 1
+        }
+    } } }
+    assert ok
+}

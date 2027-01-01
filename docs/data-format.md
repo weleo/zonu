@@ -95,7 +95,7 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | --- | --- | --- |
 | To-do, list | `when` | When it is to be started: `{"Day":{"day":20800,"evening":false}}`, `"Anytime"` or `"Someday"`. Missing: not decided, which in a project is anytime. `evening` counts on that day only. |
 | To-do, list | `canceled` | `"Yes"`: canceled, and not completed, at the minute in `done_at` |
-| To-do, list | `pending` | `"Yes"` keeps a completed or canceled item waiting for the Logbook even at or before `logged`. Missing by default. Reopening or logging the item clears the mark |
+| To-do, list | `pending` | `"Yes"`: a completed or canceled item that still waits for the Logbook. Without it the item is in the Logbook. Reopening or logging it clears the mark |
 | To-do, list | `changed` | The minute of the last change by a person |
 | To-do, list, folder | `tags` | The `id`s of its tags |
 | To-do | `heading` | The `id` of its heading, which is in the same list |
@@ -112,7 +112,7 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | Book | `trash` | `todos`: each with `at`, the minute it was deleted, `deletion`, and `todo`. `lists`: each with `at`, `deletion`, `list` and its `headings` and `todos`. `deletion` is a 64-bit number for the deletion that put it there, a new one each time. It is missing on what was deleted before Zonu kept it |
 | Book | `templates` | What gives a copy each time a rule says so, and is never done itself. `todos`: each with `next`, the day of the next copy or `null`, `trashed`, the minute it was deleted, and `todo`, whose `repeat` and `rule` count. `lists`: the same with `list`, `headings` and `todos`. A to-do with a `repeat` in `todos` needs none: completing it makes the next one, as in 0.3.0 |
 | Book | `today` | One sequence of to-do and list IDs. Each section of Today, including This Evening, takes its own items in this order |
-| Book | `seen_day`, `logged` | The last day on which Today was looked at. The inclusive local minute through which finishes are logged, except those marked `pending`. `null` means no cutoff |
+| Book | `seen_day`, `logged` | The last day on which Today was looked at. The minute of the last finish that was logged, for 0.4.0. Newer versions go by `pending` alone |
 | Book | `calendars`, `reminders` | The calendars that are shown, and the list of Reminders that is offered in the Inbox |
 | `prefs` | `log` | When to log finishes. `"AtOnce"` (default) means immediately, `"Daily"` through the end of yesterday, and `"ByHand"` on Log Completed |
 | `prefs` | `someday_shut` | Whether the Someday section is folded. Defaults to `false` (open) |
@@ -123,7 +123,7 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 Two finishes can share a minute. If Log Completed comes between them, only the second carries `pending`.
 The same mark works if the clock goes back. It stays on the item in Trash and through ID repair. Neither
 logging nor the mark changes `done_at`. With `"AtOnce"` the mark counts for nothing. With the other two, mark every
-finish, not only one at or before `logged`: another device may log later without having seen it.
+finish that waits. One that is imported without a mark is in the Logbook.
 
 Finished to-dos under an archived heading are in the Logbook immediately, even with a pending mark.
 Deleting the heading keeps them logged without logging other finishes. Opening a book detaches open
