@@ -1,0 +1,138 @@
+/// The arguments of a tool, read strictly: a parameter that isn't known, stands there twice or has the wrong type refuses
+/// the whole request. Titles and notes stay the text they are.
+namespace zonu.assistant
+
+fn expect(n: std.json.DocNode, allowed: [str]) fails { Fault } {
+    if zonu.command.members(n, allowed) { return }
+    // Say which one of ours is there twice, and otherwise nothing: the name came from the caller.
+    let seen = Set.new<str>()
+    let it = n.fields()
+    while it.next(n) is .Some(f) {
+        let key = f.key_str()
+        if !seen.insert(key.clone()) && allowed.any({ k => k == key }) { fail bad(key) }
+    }
+    fail bad("")
+}
+
+fn has(n: std.json.DocNode, key: str) -> bool { n.get(key).is_some() }
+
+fn text(n: std.json.DocNode, key: str, most: u64 = 4000, many_lines: bool = false) -> Option<str> fails { Fault } {
+    let .Some(v) = n.get(key) else { return .None }
+    let .Some(s) = v.as_str() else { fail bad(key) }
+    if !zonu.command.text_ok(s, most, many_lines) { fail bad(key) }
+    .Some(s)
+}
+
+fn title(n: std.json.DocNode, needed: bool) -> Option<str> fails { Fault } {
+    let s = text(n, "title")?
+    if s is .Some(t) && t.trim().is_empty() || needed && s.is_none() { fail bad("title") }
+    s
+}
+
+fn flag(n: std.json.DocNode, key: str) -> Option<bool> fails { Fault } {
+    let .Some(v) = n.get(key) else { return .None }
+    if v.as_bool() is .Some(on) { return .Some(on) }
+    fail bad(key)
+}
+
+fn count(n: std.json.DocNode, key: str, usual: u64, least: u64, most: u64) -> u64 fails { Fault } {
+    let .Some(v) = n.get(key) else { return usual }
+    if v.as_u64() is .Some(i) && i >= least && i <= most { return i }
+    fail bad(key)
+}
+
+/// An id is a string in every answer. A plain number is as clear.
+fn number(v: std.json.DocNode, key: str) -> u64 fails { Fault } {
+    let s = if v.as_u64() is .Some(i) { "$i" } else { v.as_str() ?? "" }
+    if zonu.command.number(s) is .Some(id) { return id }
+    fail bad(key)
+}
+
+fn needed(n: std.json.DocNode, key: str) -> u64 fails { Fault } {
+    let .Some(v) = n.get(key) else { fail bad(key) }
+    number(v, key)?
+}
+
+/// "" stands for none, which is 0.
+fn link(n: std.json.DocNode, key: str) -> Option<u64> fails { Fault } {
+    let .Some(v) = n.get(key) else { return .None }
+    if v.as_str() == .Some("") { return .Some(0) }
+    .Some(number(v, key)?)
+}
+
+fn ids(n: std.json.DocNode, key: str) -> Vec<u64> fails { Fault } {
+    let .Some(v) = n.get(key) else { fail bad(key) }
+    if !v.is_array() || v.len() == 0 { fail bad(key) }
+    if v.len() > MOST_ITEMS { fail Fault { code: .TooMany, at: key.clone() } }
+    let (out, seen): (Vec<u64>, Set<u64>) = ([], Set.new<u64>())
+    let it = v.elems()
+    while it.next(v) is .Some(x) {
+        let id = number(x, key)?
+        if !seen.insert(id) { fail bad(key) }
+        out.push(id)
+    }
+    out
+}
+
+/// Single lines that aren't empty.
+fn lines(n: std.json.DocNode, key: str, most: u64) -> Option<Vec<str>> fails { Fault } {
+    let .Some(v) = n.get(key) else { return .None }
+    if !v.is_array() { fail bad(key) }
+    if v.len() > most { fail Fault { code: .TooMany, at: key.clone() } }
+    let out: Vec<str> = []
+    let it = v.elems()
+    while it.next(v) is .Some(x) {
+        let s = x.as_str() ?? ""
+        if s.trim().is_empty() || !zonu.command.text_ok(s, 4000, false) { fail bad(key) }
+        out.push(s.trim().clone())
+    }
+    .Some(move out)
+}
+
+/// The names as the script layer takes them. One with a comma or a # can't be a saved tag.
+fn tags(n: std.json.DocNode) -> Option<str> fails { Fault } {
+    let .Some(names) = lines(n, "tags", 100)? else { return .None }
+    if names.any({ s => s.contains(",") || s.contains("#") }) { fail bad("tags") }
+    let all = std.text.join(names, ",")
+    if !zonu.command.text_ok(all, 4000, false) { fail bad("tags") }
+    .Some(move all)
+}
+
+/// Never read as words that somebody typed: only the three forms the documentation names.
+priv fn day(s: str, today: i64) -> Option<i64> {
+    match s {
+        "today" => return .Some(today)
+        "tomorrow" => return .Some(today + 1)
+        _ => {}
+    }
+    if s.len() != 10 { return .None }
+    .Some(std.time.days_from_civil((try std.time.parse_date(s)).ok()?))
+}
+
+/// The outer one is whether it is given, the inner one whether there is to be a day.
+fn deadline(n: std.json.DocNode, today: i64) -> Option<Option<i64>> fails { Fault } {
+    let .Some(s) = text(n, "deadline")? else { return .None }
+    if s.is_empty() { return .Some(.None) }
+    if day(s, today) is .Some(d) { return .Some(.Some(d)) }
+    fail bad("deadline")
+}
+
+fn when(n: std.json.DocNode, today: i64) -> Option<Option<zonu.When>> fails { Fault } {
+    let .Some(s) = text(n, "when")? else { return .None }
+    match s {
+        "" => .Some(.None)
+        "evening" => .Some(.Some(.Day { day: today, evening: true }))
+        "anytime" => .Some(.Some(.Anytime))
+        "someday" => .Some(.Some(.Someday))
+        _ => {
+            if day(s, today) is .Some(d) { return .Some(.Some(.Day { day: d })) }
+            fail bad("when")
+        }
+    }
+}
+
+fn status(n: std.json.DocNode) -> Option<str> fails { Fault } {
+    let .Some(s) = text(n, "status")? else { return .None }
+    if s != "open" && s != "completed" && s != "canceled" { fail bad("status") }
+    .Some(s)
+}
