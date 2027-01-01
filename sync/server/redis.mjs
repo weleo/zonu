@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { hash, randomUUID } from 'node:crypto'
 import { MAX, hex, random } from '../js/wire.mjs'
 
 // One timestamp per bucket: the instant it will next be full. Charge in
@@ -18,7 +18,7 @@ return 0`
 
 // Check both sets before writing either. Use one clock across instances.
 // A renewal (no capacities) may never recreate an expired or released id.
-// An id starts with the listener's name. Whoever comes back under the same name
+// An id starts with the listener's name within this book. Whoever comes back under the same name
 // takes over the place left behind, and the old stream fails its next renewal.
 const lease = `
 local time = redis.call('TIME')
@@ -90,7 +90,9 @@ export class Redis {
 
   // `listener` is 32 hex digits, or missing for somebody who never takes over a place.
   async acquire(buckets, leaseMs, listener = hex(random(16))) {
-    const id = listener + ':' + randomUUID()
+    // The IP set is shared by many books. Only the same book (first bucket) can replace a listener.
+    const owner = hash('sha256', buckets[0][0] + ':' + listener).slice(0, 32)
+    const id = owner + ':' + randomUUID()
     const keys = buckets.map(([key]) => 'zonu:v1:live:' + key)
     const claim = (...capacities) => this.command('EVAL', lease, keys.length, ...keys, leaseMs, id, ...capacities)
     const ok = await claim(...buckets.map(([, capacity]) => capacity))

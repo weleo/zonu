@@ -50,6 +50,19 @@ test('renew only a live lease in both sets, never a replacement or a released le
   await (await a.acquire(limits, 1000)).release()
 })
 
+test('the same listener name in another book cannot take over an IP place', async () => {
+  const { a, b } = setup()
+  const listener = '1'.repeat(32)
+  const places = name => [[name, 1], ['ip', 1]]
+  const first = await a.acquire(places(book), 45000, listener)
+  assert.equal(await b.acquire(places(other), 45000, listener), null)
+  assert.equal(await first.renew(), true)
+  await first.release()
+  const next = await b.acquire(places(other), 45000, listener)
+  assert.equal(await next.renew(), true)
+  await next.release()
+})
+
 test('shared subscriptions demultiplex split data across instances until last cancellation', async () => {
   const { a, b, backend } = setup()
   const x = [], y = [], z = []
