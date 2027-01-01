@@ -43,8 +43,7 @@ pub fn App.targets_by_book(a: zonu.App) -> Vec<u64> {
         let room = std.bytes.Bytes.with_capacity(1024)
         for t in a.book.todos {
             if !these.contains(t.id) { continue }
-            let open = shelf.keeps(t)
-            let here = if a.query.is_empty() { a.on_page(t, open, index) && sieve.lets(t) } else { zonu.search.look(a, q, t, open, mut room) is .Some(_) }
+            let here = if a.query.is_empty() { a.on_page(t, a.still_shows(shelf, t), index) && sieve.lets(t) } else { zonu.search.look(a, q, t, shelf.keeps(t), mut room) is .Some(_) }
             if here { ids.push(t.id) }
         }
         for id in a.project_rows() { if these.contains(id) { ids.push(id) } }
@@ -105,6 +104,7 @@ pub fn App.pick(mut a: zonu.App, id: u64, how: zonu.How) {
         for x in range { swept.insert(x) }
         a.picked.retain { x => !swept.contains(x) }
         a.picked.append_copy(range)
+        if a.picked.len() > 1 { a.picked = a.without_projects(std.mem.take(mut a.picked)) }
         a.cursor = id
         return
     }
@@ -114,6 +114,7 @@ pub fn App.pick(mut a: zonu.App, id: u64, how: zonu.How) {
         // The open one is marked like a picked one, so it counts as the first.
         if a.picked.is_empty() && a.open != id && rows.contains(a.open) { a.picked.push(a.open) }
         if a.is_picked(id) { a.picked.retain { x => x != id } } else { a.picked.push(id) }
+        if a.picked.len() > 1 { a.picked = a.without_projects(std.mem.take(mut a.picked)) }
         return
     }
     a.picked = [id]
@@ -133,7 +134,17 @@ pub fn App.open_row(mut a: zonu.App, id: u64) {
 
 pub fn App.pick_all(mut a: zonu.App) {
     a.picked = a.selectable()
-    if a.picked.is_empty() { return }
+    // A project in search can be opened or picked deliberately. Select All mustn't
+    // put it in the Trash or change its contents through a matching child.
+    if !a.query.is_empty() {
+        let shelf = a.book.shelf()
+        let skip = zonu.set_of([l.id for l in a.book.lists if shelf.has_list(l)])
+        if !skip.is_empty() {
+            for t in a.book.todos { if skip.contains(t.list) { skip.insert(t.id) } }
+            a.picked.retain { id => !skip.contains(id) }
+        }
+    }
+    if a.picked.is_empty() { a.clear_picks(); return }
     a.anchor = a.picked[0]
     a.cursor = a.picked[a.picked.len() - 1]
 }
@@ -182,7 +193,7 @@ pub fn App.keeps_rows(a: zonu.App, msg: zonu.Msg) -> bool {
         .Draft { .. } | .DraftStar | .AddFocus { .. } | .TagWalk { .. } | .Tag { act: .Find { .. } | .Walk { .. } } => true
         .Travel { act } => act is .Open { .. } | .Text { .. } | .Step { .. } | .Finish | .Scroll { .. } | .Pull { .. }
         .StepDraft { .. } | .CommentDraft { .. } | .CommentFocus { .. } | .Naming { .. } => true
-        .DragMove { .. } | .DetailScroll { .. } | .Still | .Creep => true
+        .DragMove { .. } | .DetailScroll { .. } | .Still | .Creep | .Frame { .. } => true
         // A search looks into titles, notes and subtasks.
         .Title { .. } | .StepText { .. } => a.query.is_empty()
         // What a note has nothing to do with is a step of the app, and that can be about anything.
@@ -325,7 +336,7 @@ pub fn App.is_carried(a: zonu.App, id: u64) -> bool {
 /// `ids` split into those dragged along with `id` and the others, and where among the others the
 /// dragged ones land after crossing `moved` rows. The one under the pointer goes where it is let go, and the rest
 /// gather around it. None when nothing would change.
-priv fn App.landing(a: zonu.App, ids: [u64], id: u64, moved: i64) -> Option<(Vec<u64>, Vec<u64>, u64)> {
+fn App.landing(a: zonu.App, ids: [u64], id: u64, moved: i64) -> Option<(Vec<u64>, Vec<u64>, u64)> {
     let from = ids.find_index({ x => x == id })?
     if moved == 0 { return .None }
     let these = if a.is_picked(id) { zonu.set_of(a.picked) } else { zonu.set_of([id]) }
@@ -363,6 +374,11 @@ pub fn App.drop(mut a: zonu.App, id: u64, list: u64, moved: i64, mut cmds: ui.Cm
     a.drag = .None
     if list != 0 { return a.act(a.along(id), .Move { list }, mut cmds) }
     if !a.can_reorder() { return }
+    if a.flat_today() {
+        let .Some((rows, n)) = a.today_moved(id, moved) else { return }
+        a.book.order_today(rows)
+        return a.did(n, false, .Placed, a.lang.said_moved(n), zonu.Removed { spots: [zonu.Touched { id }] }, mut cmds)
+    }
     let .Some((open, before)) = a.drop_plan(id, moved) else { return }
     let undo = a.book.move_all_before(open, before)
     a.did(open.len(), false, .Placed, a.lang.said_moved(open.len()), undo, mut cmds)

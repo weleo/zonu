@@ -38,4 +38,6 @@ This may help to judge what matters:
   and comments, and `zonu:///` links from other apps and websites.
 - `zonu:///` links are off until you allow them. After that any of them can show a list or to-do or start a search. Adding and
   changing needs the token in `.zonu-links`, a file only you can read. It isn't encrypted either. See [Zonu links](docs/url-scheme.md).
+- [Access for assistants](docs/assistant.md) is off until you switch it on. After that programs that run as you can read and change to-dos
+  through a socket in Zonu's folder, with the token in `.zonu-assistant`. Zonu never listens on the network. What an assistant reads may leave the Mac with its conversation.
 - The 0.2.0 disk image is not notarised, so macOS can't check who made it. Compare the checksum on the website.
