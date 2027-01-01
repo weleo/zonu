@@ -62,8 +62,25 @@ pub fn Book.can_trash(b: zonu.Book, id: u64) -> bool {
     id != INBOX && b.named_list(id) && !b.templates.todos.any({ x => x.todo.list == id })
 }
 
+/// Numbers the deletions. A number tells apart two in the same minute, on this Mac or another, so they start at a random
+/// place each time Zonu starts and count on from there. Taking one and counting on is a single step, and no copy of this
+/// can be made by accident, so none is given out twice.
+pub struct Deletions {
+    /// None if the system had no random number. Then nothing gets one.
+    priv next: Option<u64> = .None
+}
+
+pub fn Deletions.new(start: Option<u64> = .None) -> zonu.Deletions { zonu.Deletions { next: start } }
+
+fn Deletions.take(mut d: zonu.Deletions) -> Option<u64> {
+    let n = d.next?
+    d.next = .Some(n.wrapping_add(1))
+    .Some(n)
+}
+
 /// Moves to-dos and projects into the Trash. What is in one of these projects goes with it, and nothing goes twice.
-pub fn Book.trash_all(mut b: zonu.Book, ids: [u64], minute: i64) -> zonu.Removed {
+/// All of it gets the same number, a new one each time.
+pub fn Book.trash_all(mut b: zonu.Book, ids: [u64], minute: i64, mut deletions: zonu.Deletions) -> zonu.Removed {
     let r = zonu.Removed { label: "" }
     let lists: Vec<u64> = []
     for id in ids { if !lists.contains(id) && b.can_trash(id) { lists.push(id) } }
@@ -72,70 +89,29 @@ pub fn Book.trash_all(mut b: zonu.Book, ids: [u64], minute: i64) -> zonu.Removed
     let going = Set.new<u64>()
     for t in b.todos { if these.contains(t.id) || inside.contains(t.list) { going.insert(t.id) } }
     if going.len() == 0 && lists.is_empty() { return r }
+    let deletion = deletions.take()
     let wholes: Vec<zonu.TrashedList> = []
-    let stood: Vec<(u64, u64)> = []
     for id in lists {
         let .Some(at) = b.list_ix(id) else { continue }
-        if r.order.is_empty() { r.order = b.top(true) }
         let .Some(l) = zonu.pull(mut b.lists, at) else { continue }
-        stood.push((id, at))
         r.label = l.name.clone()
-        wholes.push(zonu.TrashedList { at: minute, it: zonu.Whole { list: move l, headings: [h.clone() for h in b.headings if h.list == id] } })
+        wholes.push(zonu.TrashedList { at: minute, deletion, it: zonu.Whole { list: move l, headings: [h.clone() for h in b.headings if h.list == id] } })
     }
     b.headings.retain { h => !inside.contains(h.list) }
     let alone: u64 = 0
     let taken = b.take_out(going, mut r.spots)
-    r.todos = taken.clone()
     for t in move taken {
         if wholes.find_index({ w => w.it.list.id == t.list }) is .Some(i) { wholes[i].it.todos.push(move t); continue }
         alone += 1
         r.label = t.title.clone()
-        b.trash.todos.push(zonu.TrashedTodo { at: minute, todo: move t })
+        b.trash.todos.push(zonu.TrashedTodo { at: minute, deletion, todo: move t })
     }
-    r.trashed = .Some(move stood)
+    r.lists = wholes.len()
     if alone + wholes.len() != 1 { r.label = "" }
     b.trash.lists.append_move(move wholes)
-    for i in 0..b.today.len() {
-        let id = b.today[i]
-        if going.contains(id) || inside.contains(id) { r.today_spots.push((i, id)) }
-    }
     b.today.retain { id => !going.contains(id) && !inside.contains(id) }
     if !lists.is_empty() { b.settle() }
     r
-}
-
-/// Undoing a deletion takes it out of the Trash again, as it was. What was erased there since stays gone.
-fn Book.take_back_out(mut b: zonu.Book, mut r: zonu.Removed) {
-    let .Some(stood) = std.mem.replace(mut r.trashed, .None) else { return }
-    let here = Set.new<u64>()
-    // The last project went last, so each finds the place it had.
-    let i = stood.len()
-    while i > 0 {
-        i -= 1
-        let (id, at) = stood[i]
-        let .Some(k) = b.trash.lists.find_index({ x => x.it.list.id == id }) else { continue }
-        let .Some(x) = zonu.pull(mut b.trash.lists, k) else { continue }
-        let zonu.Whole { list, headings, todos } = move x.it
-        here.insert(id)
-        for t in todos { here.insert(t.id) }
-        zonu.put(mut b.lists, at, move list)
-        b.headings.append_move(move headings)
-        b.order = r.order.clone()
-    }
-    let these = set_of([s.id for s in r.spots])
-    for x in b.trash.todos { if these.contains(x.todo.id) { here.insert(x.todo.id) } }
-    b.trash.todos.retain { x => !these.contains(x.todo.id) }
-    r.todos.retain { t => here.contains(t.id) }
-    if !r.today_spots.is_empty() {
-        let rest = std.mem.take(mut b.today)
-        let k: u64 = 0
-        for (at, id) in r.today_spots {
-            while b.today.len() < at && k < rest.len() { b.today.push(rest[k]); k += 1 }
-            if here.contains(id) { b.today.push(id) }
-        }
-        for i in k..rest.len() { b.today.push(rest[i]) }
-    }
-    if !stood.is_empty() { b.settle() }
 }
 
 // ---- Out ----
@@ -245,6 +221,9 @@ pub fn Book.erase(mut b: zonu.Book, ids: [u64]) -> u64 {
     let these = set_of(ids)
     b.trash.todos.retain { x => !these.contains(x.todo.id) }
     b.trash.lists.retain { x => !these.contains(x.it.list.id) }
+    // Nothing goes on naming a project that is gone for good, as `mend` would have it when the file is opened again.
+    for x in mut b.trash.todos { if these.contains(x.todo.list) { x.todo.list = 0; x.todo.heading = .None } }
+    for x in mut b.templates.todos { if these.contains(x.todo.list) { x.todo.list = INBOX; x.todo.heading = .None } }
     n - b.trash_count()
 }
 
@@ -252,39 +231,22 @@ pub fn Book.erase(mut b: zonu.Book, ids: [u64]) -> u64 {
 
 /// Whether the series of a to-do whose next one is `id` goes on without it: in one that is still there, and not only in
 /// the Trash. One that waits there gives the series up, because the one that is reopened has it again.
-fn Book.part_from_trash(mut b: zonu.Book, id: u64, mut paused: Vec<zonu.Was>) -> bool {
+fn Book.part_from_trash(mut b: zonu.Book, id: u64) -> bool {
     let seen = Set.new<u64>()
     let at = id
     while at != 0 && seen.insert(at) {
         if b.todo_ix(at).is_some() { return at != id }
         let next: u64 = 0
-        for x in mut b.trash.todos { if x.todo.id == at { next = x.todo.leave_series(mut paused) } }
-        for x in mut b.trash.lists { for t in mut x.it.todos { if t.id == at { next = t.leave_series(mut paused) } } }
+        for x in mut b.trash.todos { if x.todo.id == at { next = x.todo.leave_series() } }
+        for x in mut b.trash.lists { for t in mut x.it.todos { if t.id == at { next = t.leave_series() } } }
         at = next
     }
     false
 }
 
 /// The next one, or 0 after an open one stops repeating.
-priv fn Todo.leave_series(mut t: zonu.Todo, mut paused: Vec<zonu.Was>) -> u64 {
+priv fn Todo.leave_series(mut t: zonu.Todo) -> u64 {
     if t.is_done() { return t.next }
-    if t.repeat.is_some() { paused.push(zonu.Was { id: t.id, what: t.was_done() }) }
     t.once()
     0
-}
-
-/// Only the recurrence changed in the Trash. Never bring an erased successor back.
-fn Book.resume_in_trash(mut b: zonu.Book, paused: [zonu.Was]) {
-    if paused.is_empty() { return }
-    let index = Map.new<u64, u64>()
-    for i in 0..paused.len { index.insert(paused[i].id, i) }
-    for x in mut b.trash.todos { x.todo.resume_series(paused, index) }
-    for x in mut b.trash.lists { for t in mut x.it.todos { t.resume_series(paused, index) } }
-}
-
-priv fn Todo.resume_series(mut t: zonu.Todo, paused: [zonu.Was], index: Map<u64, u64>) {
-    if !t.is_done() && t.repeat.is_none() && index.lookup(t.id) is .Some(i) && paused[i].what is .Done { repeat, rule, .. } {
-        t.repeat = repeat
-        t.rule = rule.clone()
-    }
 }
