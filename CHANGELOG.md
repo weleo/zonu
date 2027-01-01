@@ -38,6 +38,9 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
 - Select text in another app and choose Services → Add to Zonu. It becomes a to-do in your Inbox, with a link to where it’s
   from if that app gives one, as Safari does.
+- Drop text, links, messages and files from other apps between two to-dos, on a list or, for files, on Zonu in the Dock.
+  They become new to-dos. A file dropped on a to-do is still added to it.
+- Copied to-dos keep everything when you paste them in Zonu: dates, tags, stars, notes, comments and files.
 - Share to-dos with other apps through the Mac’s share menu: right-click them, or choose File → Share….
 - Control-click Zonu in the Dock for Quick Add, a new to-do, and Today, Inbox and Upcoming.
 - Choose what the number on the Dock icon counts in Settings → Notifications: Today, overdue, Today and Inbox, or nothing.
@@ -46,7 +49,9 @@ Zonu was called Ding until 0.1.0. What that version had is in
   saves. It suggests your tags, can be dragged by its upper edge, and starts in the Inbox or in Today, as you set it in
   Settings → General.
 - In Quick Add, ⌘S and ⇧⌘D open a calendar for the start or the deadline, or you type “fri 5pm”, which also sets a
-  reminder. Type to find a list, too. The panel grows smoothly unless your Mac is set to reduce motion.
+  reminder. The panel grows smoothly unless your Mac is set to reduce motion.
+- ⇧⌘M in Quick Add says where the to-do goes: type to find a project, an area or a heading, or to make a new project, which
+  is saved together with the to-do.
 - ⇧⌘T in Quick Add finds, makes and removes tags for the new to-do. Quick Add also has the text size you chose in
   Settings → Appearance.
 - Press ⌃⌥Space in another app to open Quick Add with a link to the web page, email or file you are looking at. macOS asks
