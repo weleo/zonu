@@ -57,16 +57,28 @@ async function trial(instance) {
   results.lateReleaseIsHarmless = await c.acquire(single, 3000)
   await next.release()
 
-  const named = [['book:' + name(), 2], ['ip:' + name(), 2]], listener = hex(random(16))
+  // The old stream of a listener is told to end, and counts until it has.
+  const book2 = name(), named = [['book:' + book2, 3], ['ip:' + name(), 3]], listener = hex(random(16))
+  const told = []
+  const quiet = await c.subscribe(book2, id => told.push(id))
   const before = await c.acquire(named, 20000, listener)
   const neighbour = await d.acquire(named, 20000)
   const after = await d.acquire(named, 20000, listener)
-  results.takenOver = [!!before, !!neighbour, !!after]
-  results.held = [await before.held(), await neighbour.held(), await after.held()]
+  results.displaced = [!!before, !!neighbour, !!after]
   results.renewable = [await before.renew(), await neighbour.renew(), await after.renew()]
-  await before.release() // Late, and no longer its place.
-  results.stillFull = await c.acquire(named, 20000)
-  await Promise.all([neighbour.release(), after.release()])
+  results.stillCounts = await c.acquire(named, 20000)
+  await pause(1000)
+  results.told = told.map(id => id === before.id)
+  await before.release()
+  const third = await c.acquire(named, 20000)
+  results.freedByItsEnd = !!third
+  const waiting = d.acquire(named, 20000, listener) // Full, so this waits for the old one.
+  await pause(300)
+  await after.release()
+  const last = await waiting
+  results.waited = [!!last, await after.renew(), told.includes(after.id)]
+  quiet()
+  await Promise.all([neighbour, third, last].map(x => x.release()))
 
   const [x, y] = [name(), name()], heard = { cx: [], dx: [], cy: [] }
   const hear = key => head => heard[key].push(String(head))

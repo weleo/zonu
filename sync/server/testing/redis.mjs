@@ -1,4 +1,4 @@
-// In-memory Upstash REST double. Interpret the three EVAL calls and the plain commands by their
+// In-memory Upstash REST double. Interpret the three EVAL calls by their
 // contract, without running Lua. Charge EVAL and each inner Redis command.
 export class FakeRedis {
   calls = []
@@ -6,6 +6,7 @@ export class FakeRedis {
   subscribers = new Set()
   leases = new Map()
   buckets = new Map()
+  latest = new Map()
 
   constructor(now = Date.now) { this.now = now }
 
@@ -42,16 +43,14 @@ export class FakeRedis {
     this.calls.push(command)
     this.billed++
     if (command === 'PUBLISH' && value === 'zonu-v1') {
-      for (const send of this.subscribers) send('message,' + value + ',' + n)
-      return Response.json({ result: this.subscribers.size })
+      return Response.json({ result: this.publish(n) })
     }
-    if (command === 'ZSCORE') return Response.json({ result: this.leases.get(value)?.get(n)?.toString() ?? null })
     if (command === 'EVAL') {
       const keys = params.slice(0, +n), args = params.slice(+n)
-      if (value.includes("'GET'")) return Response.json({ result: this.limit(keys, args) })
       if (value.includes("'ZADD'")) return Response.json({ result: this.lease(keys, args) })
+      if (value.includes("'GET'")) return Response.json({ result: this.limit(keys, args) })
       if (value.includes("'ZREM'")) {
-        for (const key of keys) this.leases.get(key)?.delete(args[0])
+        for (const key of keys) for (const end of ['', ':old']) this.leases.get(key)?.delete(args[0] + end)
         this.billed += keys.length
         return Response.json({ result: 1 })
       }
@@ -75,31 +74,57 @@ export class FakeRedis {
     return 0
   }
 
-  lease(keys, [ttl, id, ...capacities]) {
+  publish(text) {
+    for (const send of this.subscribers) send('message,zonu-v1,' + text)
+    return this.subscribers.size
+  }
+
+  lease(keys, [ttl, id, again, ...capacities]) {
+    const latest = again && keys.pop()
     this.billed++
-    const time = this.now(), name = id.slice(0, 33)
-    const mine = other => other.startsWith(name)
-    for (const [i, key] of keys.entries()) {
-      const leases = this.leases.get(key)
-      if (!capacities.length) {
+    const time = this.now()
+    const sets = keys.map(key => {
+      if (!this.leases.has(key)) this.leases.set(key, new Map())
+      return this.leases.get(key)
+    })
+    if (!again) {
+      for (const leases of sets) {
         this.billed++
-        if (!(leases?.get(id) > time)) return 0
-        continue
+        if (!(leases.get(id) > time)) return 0
       }
-      this.billed += 2
-      if (!leases) continue
-      for (const [name, expires] of leases) if (expires <= time) leases.delete(name)
-      if ([...leases.keys()].filter(x => !mine(x)).length >= +capacities[i]) return 0
+    } else {
+      this.billed++
+      if (again === '0') this.latest.set(latest, id)
+      else if (this.latest.get(latest) !== id) return 0
+      for (const leases of sets) {
+        this.billed++
+        for (const [name, expires] of leases) if (expires <= time) leases.delete(name)
+      }
+      this.billed++
+      let full = 0
+      for (const member of [...sets[0].keys()].filter(x => x.startsWith(id.slice(0, 33)))) {
+        full = 2
+        if (again === '1') continue
+        const old = member.slice(0, id.length)
+        this.billed++
+        this.publish(keys[0].slice(-64) + ':' + old)
+        for (const leases of sets) {
+          this.billed++
+          const expires = leases.get(old)
+          if (!expires) continue
+          this.billed += 2
+          leases.delete(old)
+          leases.set(old + ':old', expires)
+        }
+      }
+      for (const [i, leases] of sets.entries()) {
+        this.billed++
+        if (leases.size >= +capacities[i]) return full
+      }
     }
-    for (const key of keys) {
+    for (const leases of sets) {
       this.billed += 2
-      const leases = this.leases.get(key) ?? new Map()
-      if (capacities.length) for (const other of leases.keys()) if (mine(other)) {
-        this.billed++
-        leases.delete(other)
-      }
       leases.set(id, time + +ttl)
-      this.leases.set(key, leases)
     }
     return 1
   }

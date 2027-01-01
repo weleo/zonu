@@ -24,33 +24,28 @@ export async function events(bus, name, ip, listener, readHead, signal, limits) 
   const started = performance.now()
   const cleanup = Promise.withResolvers()
   let lease, renewal, unsubscribe, timer, end, controller, stopped = false
-  let latest = 0n, sent = 0n, checking = false
-  const due = head => head > sent && controller?.desiredSize > 0
-  function write(head) {
-    if (!due(head)) return
-    sent = head
-    controller.enqueue(utf8('data: ' + sent + '\n\n'))
+  let latest = 0n, sent = 0n, until
+  // A stream counts in Redis until it has closed. If this instance was asleep for so long
+  // that the lease ran out, somebody else may have the place, so say nothing more.
+  const open = () => {
+    if (!lease || Date.now() < until) return controller?.desiredSize > 0
+    close()
   }
-  // Another stream may have taken this place over. Ask after the change and before passing it on,
-  // so that no change ever reaches more streams than there are places.
-  async function send() {
-    if (checking) return
-    checking = true
-    try {
-      while (due(latest)) {
-        const head = latest
-        if (lease && !await lease.held()) return close()
-        write(head)
-      }
-    } catch {
-      close()
-    } finally {
-      checking = false
+  function send() {
+    if (latest > sent && open()) {
+      sent = latest
+      controller.enqueue(utf8('data: ' + sent + '\n\n'))
     }
+  }
+  async function confirm() {
+    const asked = Date.now()
+    if (!await lease.renew()) return false
+    until = asked + leaseMs
+    return true
   }
   async function renew() {
     try {
-      if (await lease.renew()) {
+      if (await confirm()) {
         if (!stopped) renewal = setTimeout(renew, renewMs)
         return
       }
@@ -76,14 +71,17 @@ export async function events(bus, name, ip, listener, readHead, signal, limits) 
       // Register before reserving a place. Even an abort during acquisition
       // must keep the invocation alive until Redis answers the release.
       waitUntil?.(cleanup.promise)
-      lease = await bus.acquire([['book:' + name, streams.book], ['ip:' + ip, streams.ip]], leaseMs, listener)
+      until = Date.now() + leaseMs
+      lease = await bus.acquire([['book:' + name, streams.book], ['ip:' + ip, streams.ip]], leaseMs, listener, signal)
       if (!lease) throw new Response(null, { status: 429, headers: { 'Retry-After': '15' } })
       signal.throwIfAborted()
       renewal = setTimeout(renew, renewMs)
     }
     signal.addEventListener('abort', close, { once: true })
     unsubscribe = await bus.subscribe(name, head => {
-      if (head === null) return close()
+      // Deleted, or another stream of the same listener has come.
+      if (head === null || head === lease?.id) return close()
+      if (typeof head !== 'bigint') return
       if (head > latest) latest = head
       send()
     })
@@ -91,19 +89,18 @@ export async function events(bus, name, ip, listener, readHead, signal, limits) 
       unsubscribe()
       throw new Response(null, { status: 503 })
     }
-    const { head } = await readHead()
+    // It may have been told to end before it could hear that.
+    const [{ head }, mine] = await Promise.all([readHead(), !lease || confirm()])
+    if (!mine) throw new Response(null, { status: 503 })
     if (head > latest) latest = head
-    const first = latest
-    if (lease && !await lease.held()) throw new Response(null, { status: 503 })
     const stream = new ReadableStream({
       start(c) {
         controller = c
         if (stopped) return close()
         timer = setInterval(() => {
-          if (c.desiredSize > 0) c.enqueue(utf8(': ping\n\n'))
+          if (open()) c.enqueue(utf8(': ping\n\n'))
         }, heartbeat)
         if (duration) end = setTimeout(close, duration - (performance.now() - started))
-        write(first)
         send()
         if (c.desiredSize > 0) c.enqueue(utf8(': open\n\n'))
       },

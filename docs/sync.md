@@ -1241,10 +1241,17 @@ A failed renewal closes the stream. A late renewal cannot bring a released or ex
 
 Vercel doesn't always report a disconnect. In a trial on 1 January 2027, 18 of 67 devices that left before the answer kept their place,
 and the Function went on renewing it for nobody. Eight of those lock a book out until the streams end after 780 seconds.
-So a device sends `Zonu-Listener`, 32 random hex digits made at every launch and never saved. A new stream under the same name takes over
-the place of the old one in one step. Before a stream passes a change on, it asks Redis whether it still has its place, and ends if not. So
-a change never reaches more than eight streams, even if the new stream is given up at once and a ninth device gets in. Without a change the
-old stream ends at its next renewal. The server learns only that two streams came from the same launch.
+So a device sends `Zonu-Listener`, 32 random hex digits made at every launch and never saved. When it opens another stream, Redis marks
+the old one and tells it to end in the same step. A marked stream can't renew, and both limits still count it until it has closed. So there
+are never more than eight open streams in a book and 32 at an address, however often a device comes back.
+
+- If there is no room before the old stream has ended, the new one waits up to 1.55 seconds for it, then gets 429. It stops waiting when the
+  device leaves, and gives way to any later attempt under the same name. A ninth device is refused at once.
+- If the message to end gets lost, the old stream ends at its next renewal and counts until then.
+- A stream that was displaced before it could hear messages finds out right after it subscribes.
+- If Redis doesn't answer a renewal, the stream ends before its place expires.
+
+The server learns only that two streams came from the same launch.
 
 This worked across simulated instances. Confirm it with Upstash before launch as the [command
 page](https://upstash.com/docs/redis/commands/pub-sub/subscribe) and the REST page disagree. A failed publish does not
@@ -1685,8 +1692,8 @@ after each of those.
   smallest size, a quarter unit, is $19.08 for 720 hours. For 1,000 users we allow up to half a unit. At 10 users, asleep for eight hours
   a night, it would be about $13. The history for restoring is left out, a matter of cents.
 - **[Upstash](https://upstash.com/docs/redis/overall/billing)**, pay-as-you-go at $0.20 per 100,000 commands. Each ordinary
-  request costs 5 commands including the calls inside the Lua script. Add 1 per push, 14 to acquire, check and release each stream, 1 for each stream a change reaches
-  and 8 per renewal (25 renewals in 780 seconds). That gives about 320,000 commands per user per month before retries,
+  request costs 5 commands including the calls inside the Lua script. Add 1 per push, 23 to acquire, check and release each stream
+  and 8 per renewal (25 renewals in 780 seconds). That gives about 335,000 commands per user per month before retries,
   subscriptions, pings, extra deliveries and new books. At about 16 users the $10 fixed plan becomes cheaper. Check its
   bandwidth limit, the CPU cost of renewals and actual billing before launch.
 
