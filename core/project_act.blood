@@ -63,7 +63,13 @@ pub struct Mover {
 /// Whether a list of places is for projects and not for to-dos. None for some of both, and for finished projects.
 fn App.moves_as(a: zonu.App, ids: [u64]) -> Option<bool> {
     let n: u64 = 0
-    for id in ids { if a.book.is_project(id) { n += 1; if a.book.lists[a.book.list_ix(id) ?? 0].done_at.is_some() { return .None } } }
+    let index = a.book.list_index()
+    for id in ids {
+        if index.lookup(id) is .Some(i) && a.book.lists[i].is_project() {
+            if a.book.lists[i].done_at.is_some() { return .None }
+            n += 1
+        }
+    }
     if n == 0 { .Some(false) } else if n == ids.len { .Some(true) } else { .None }
 }
 
@@ -86,6 +92,7 @@ fn App.project_act(mut a: zonu.App, move act: zonu.ProjectAct) -> zonu.Report {
 priv fn App.do_project_act(mut a: zonu.App, move act: zonu.ProjectAct) -> zonu.Report {
     // Showing a different row or page clears the text that hasn't been committed yet.
     if a.has_draft() && act is .Parent | .Duplicate | .Convert { .. } {
+        a.popup = .None
         return zonu.Report { said: a.lang.finish_draft() }
     }
     let ids = a.targets()
@@ -97,6 +104,12 @@ priv fn App.do_project_act(mut a: zonu.App, move act: zonu.ProjectAct) -> zonu.R
             if opened { a.card.focus = .Row { id: ids[0] } }
         }
         .Duplicate => {
+            if a.moves_as(ids) != .Some(false) { return zonu.Report { said: a.lang.only_projects() } }
+            let closed = zonu.set_of([l.id for l in a.book.lists if l.done_at.is_some()])
+            if closed.len() > 0 {
+                let these = zonu.set_of(ids)
+                if a.book.todos.any({ t => closed.contains(t.list) && these.contains(t.id) }) { return zonu.Report { said: a.lang.reopen_before_copy() } }
+            }
             // The card closes first, so that tags and a date typed into its title are in the copy as well.
             a.set_aside()
             let told = a.duplicate_todos(ids)
@@ -205,10 +218,14 @@ priv fn App.did_with_projects(mut a: zonu.App, ring: zonu.Ring, move said: str) 
 }
 
 priv fn App.ask_finish(mut a: zonu.App, ids: Vec<u64>, cancel: bool) -> zonu.Report {
+    if a.place is .List { id } && ids.contains(id) && a.has_draft() { return zonu.Report { said: a.lang.finish_draft() } }
     match try a.book.before_finish(ids) {
         .Ok(open) => {
-            a.question = .Some(.Finish { ids: ids.clone(), cancel, open })
-            if open == 0 { a.answer(cancel) } else { zonu.Report {} }
+            // An empty project can finish from a notification while another question is on screen.
+            let q = zonu.Question.Finish { ids: ids.clone(), cancel, open }
+            if open == 0 { return a.apply_answer(move q, cancel) }
+            a.question = .Some(move q)
+            zonu.Report {}
         }
         .Err(why) => a.refuse(why)
     }
@@ -219,6 +236,10 @@ priv fn finished(cancel: bool, at: i64) -> zonu.State { if cancel { .Canceled { 
 priv fn App.answer(mut a: zonu.App, cancel: bool) -> zonu.Report {
     let was = std.mem.replace(mut a.question, .None)
     let .Some(q) = move was else { return zonu.Report {} }
+    a.apply_answer(move q, cancel)
+}
+
+priv fn App.apply_answer(mut a: zonu.App, move q: zonu.Question, cancel: bool) -> zonu.Report {
     match move q {
         .Finish { ids, cancel: canceled, open } => {
             let n = [l.id for l in a.book.lists if l.is_project() && l.done_at.is_none() && ids.contains(l.id)].len()
@@ -279,7 +300,7 @@ priv fn App.move_todos_to(mut a: zonu.App, ids: Vec<u64>, to: zonu.Target, name:
 /// sees it for that. None leaves it to what is the same for to-dos.
 fn App.project_notice(mut a: zonu.App, id: u64, act: zonu.NoticeAct) -> Option<zonu.Report> {
     if a.book.list_ix(id).is_none() || !(act is .Show | .Done) { return .None }
-    let busy = a.has_draft() || !(a.popup is .None) || a.drag.is_some() || a.carry.is_some() || a.step_drag.is_some()
+    let busy = a.has_draft() || a.name_at.is_some() || a.note.large || !(a.popup is .None) || a.drag.is_some() || a.carry.is_some() || a.step_drag.is_some()
     let done = act is .Done
     if done && (try a.book.before_finish([id])) is .Ok(0) { return .Some(a.ask_finish([id], false)) }
     if !busy { a.go(.List { id }) }
