@@ -70,7 +70,7 @@ Shortcuts then: ⌘N to-do, ⌘L list, ⌘F search, ⌘D complete, ⌘⌫ delete
 ⌘1 normal view, ⌘2 without the sidebar, ⌘3 mini.
 
 On purpose different: nothing moves longer than 200 ms (the web client took 300 to 400), and dark mode, which didn't exist.
-Since the work towards [Things 3](parity/things3.md), the greys are warm, cards have corners of 6 pt, and what was blue is purple: the
+Since the work towards [Things 3](parity/things3.md), the greys are warm, cards have corners of 8 pt, and what was blue is purple: the
 chosen row, dates, tags and links. The scales of type, distances, heights and corners are at the top of `view/look.blood`.
 Quick Add also says which list a to-do it found is in.
 
@@ -99,7 +99,8 @@ to-do, ⌥⇧⌘F replaces there (`view/find_bar.blood`).
 
 The window goes down to 360 × 420 points (`core/window_state.blood`). Below 560 the sidebar steps aside by itself and comes back
 above that; asking for it widens the window. Its edge can be dragged, two fingers sideways hide and show it, and the toolbar
-(`core/toolbar.blood`) keeps only the buttons that fit. Zonu opens as it was left, on the page it showed last.
+(`core/toolbar.blood`) keeps only the buttons that fit. Zonu opens as it was left, on the page it showed last. A swipe that
+begins over a to-do is about that one (`core/row_swipe.blood`): right opens When, left selects it or lets go of it.
 
 Search differs from Wunderlist's on purpose. The box in the title bar opens Quick Search over the page (`core/travel.blood`,
 `view/travel.blood`), as typing anywhere does, and the page changes only when something is chosen. All results, also from

@@ -3,24 +3,26 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 
-// UNDO and REDO are the toolkit's own items. Only whether they can be chosen comes from Zonu.
-enum { REDO = 125, UNDO = 126, DOCK = 127 };
+// UNDO and REDO are the toolkit's own items. Only whether they can be chosen comes from Zonu. The same as in core/menu.blood.
+enum { REDO = 189, UNDO = 190, DOCK = 191 };
 
 static NSMutableArray<NSNumber *> *chosen;
 static NSMutableArray<NSMenuItem *> *alternatives;
 static NSMutableArray<NSMenuItem *> *commands;
-static uint64_t can[2], on[2];
-static NSMenuItem *shared;
-static NSString *sharedKey;
+static uint64_t can[3], on[3];
+// The items that share their key with a later one, and that key.
+static NSMapTable<NSMenuItem *, NSString *> *shared;
 // What Undo and Redo are called for Zonu, and for a panel of macOS.
 static NSArray<NSString *> *titles, *plain;
 
-static BOOL bit(const uint64_t words[2], NSInteger tag) {
+static BOOL bit(const uint64_t words[3], NSInteger tag) {
     return tag > 0 && tag < DOCK && (words[tag / 64] >> (tag % 64) & 1);
 }
 
 static void bindKey(NSMenuItem *item, NSString *key, NSInteger keys) {
-    if ([key isEqual:@"↑"]) key = @"\uf700";
+    // The recorder stores ⇧; as the base key and Shift. AppKit matches the typed colon, even where it is on another key.
+    if ([key isEqual:@";"] && (keys & 2)) { key = @":"; keys &= ~2; }
+    else if ([key isEqual:@"↑"]) key = @"\uf700";
     else if ([key isEqual:@"↓"]) key = @"\uf701";
     else if ([key isEqual:@"←"]) key = @"\uf702";
     else if ([key isEqual:@"→"]) key = @"\uf703";
@@ -28,7 +30,9 @@ static void bindKey(NSMenuItem *item, NSString *key, NSInteger keys) {
         unichar code = NSF1FunctionKey + [key substringFromIndex:1].integerValue - 1;
         key = [NSString stringWithCharacters:&code length:1];
     }
-    if (keys & 64) { shared = item; sharedKey = key; }
+    if (keys & 64) [shared setObject:key forKey:item];
+    // core/keyboard.blood has already found the key for this keyboard, and Settings shows the same one.
+    item.allowsAutomaticKeyEquivalentLocalization = NO;
     item.keyEquivalent = key;
     item.keyEquivalentModifierMask = (keys & 1 ? NSEventModifierFlagCommand : 0) | (keys & 2 ? NSEventModifierFlagShift : 0)
         | (keys & 4 ? NSEventModifierFlagOption : 0) | (keys & 8 ? NSEventModifierFlagControl : 0);
@@ -134,8 +138,7 @@ static void name(NSMenuItem *item) {
 void zonu_menu(const uint8_t *sheet, size_t length) {
     NSString *text = [[NSString alloc] initWithBytes:sheet length:length encoding:NSUTF8StringEncoding];
     static __weak NSMenu *installed;
-    shared = nil;
-    sharedKey = nil;
+    shared = [NSMapTable strongToStrongObjectsMapTable];
     if (target && installed == NSApp.mainMenu) {
         [alternatives removeAllObjects];
         for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
@@ -227,15 +230,17 @@ uint32_t zonu_menu_next(void) {
 }
 
 // One bit for each number: whether it can be chosen, and whether it has a tick.
-void zonu_menu_state(uint64_t low, uint64_t high, uint64_t ticks, uint64_t more) {
-    can[0] = low;
-    can[1] = high;
-    on[0] = ticks;
-    on[1] = more;
+void zonu_menu_state(uint64_t can0, uint64_t can1, uint64_t can2, uint64_t on0, uint64_t on1, uint64_t on2) {
+    can[0] = can0;
+    can[1] = can1;
+    can[2] = can2;
+    on[0] = on0;
+    on[1] = on1;
+    on[2] = on2;
     // A disabled command must let the other command with the same key through.
-    if (shared) {
-        NSString *key = bit(can, shared.tag) ? sharedKey : @"";
-        if (![shared.keyEquivalent isEqual:key]) shared.keyEquivalent = key;
+    for (NSMenuItem *item in shared) {
+        NSString *key = bit(can, item.tag) ? [shared objectForKey:item] : @"";
+        if (![item.keyEquivalent isEqual:key]) item.keyEquivalent = key;
     }
     for (NSMenuItem *item in alternatives) {
         BOOL hidden = !bit(can, item.tag);

@@ -1,0 +1,79 @@
+/// Freeze all targets before the first edit. Indexes, names and predicates can
+/// change meaning as soon as an item moves or a property changes.
+namespace zonu.command
+
+fn targets(a: zonu.App, q: Request) -> Option<Vec<Object>> {
+    let rows: Vec<Object> = []
+    if !q.paths.is_empty() {
+        if !q.path.is_empty() || q.paths.len() > 250 { return .None }
+        for path in q.paths { rows.push(object(a, path)?) }
+    } else { rows = selected_objects(a, q.path)? }
+    if rows.is_empty() || rows.len() > 250 { return .None }
+    let kind = rows[0].kind.clone()
+    if kind != "todo" && kind != "project" { return .None }
+    let seen = Set.new<u64>()
+    for row in rows {
+        if row.kind != kind || row.trashed || !seen.insert(row.id) { return .None }
+    }
+    .Some(move rows)
+}
+
+fn batch_action(mut a: zonu.App, move q: Request) -> Option<Response> {
+    let rows = targets(a, q)?
+    let kind = rows[0].kind.clone()
+    let to = location(a, q, kind)?
+    if q.verb == "delete" && q.property.is_empty() || q.verb == "move" && to.kind == "list" && to.key == "trash" {
+        if !q.position.is_empty() { return .None }
+        let applied = trash_many(a.book, kind, [row.id for row in rows], a.minute, mut a.deletions)?
+        return removed(a, move applied)
+    }
+    match q.verb {
+        "set" => if !setting(q) { return .None }
+        "delete" => {
+            if !(q.property == "area" || kind == "todo" && q.property == "project") { return .None }
+            for row in rows { if row.read(a, q.property)?.type != "ref" { return .None } }
+            q.fields.insert(q.property.clone(), "")
+        }
+        "move" | "complete" => {}
+        "schedule" => if !scheduling(q) { return .None }
+        _ => return .None
+    }
+    write_items(a, q, kind, rows, to)
+}
+
+fn setting(q: Request) -> bool {
+    !q.fields.is_empty() && (q.property == "properties" || q.fields.len() == 1 && q.fields.contains(q.property))
+}
+
+fn scheduling(q: Request) -> bool { q.fields.len() == 1 && !(q.fields.lookup("start") ?? "").is_empty() }
+
+fn write_items(a: zonu.App, q: Request, kind: str, rows: [Object], to: Object) -> Option<Response> {
+    if !available(a.book, to) { return .None }
+    let edits: Vec<Edit> = []
+    let ids = Set.new<u64>()
+    for row in rows {
+        // Check the original, before clearing a deadline can clear a repeat.
+        if row.id != 0 {
+            ids.insert(row.id)
+            if kind == "todo" {
+                let t = a.book.todos[row.ix]
+                if !independent(t) { return .None }
+                // The Inbox has no start. Like anywhere else, its reminder doesn't go without a word.
+                if to.kind == "list" && to.key == "inbox" && t.remind.is_some() && !t.reminded { return .None }
+                let parent = a.book.lists[a.book.list_ix(t.list)?]
+                if parent.done_at.is_some() || parent.repeat.is_some() || parent.rule.is_some() || parent.template.is_some() { return .None }
+            } else if !independent_project(a.book.lists[row.ix]) { return .None }
+        }
+        let input = patch(q, row, kind, to)?
+        // Only an explicit empty string on an existing to-do clears its name.
+        // Creation and whitespace-only titles keep the shared validation.
+        let clear = kind == "todo" && q.verb == "set" && input.fields.lookup("title") == .Some("")
+        if clear { let _ = input.fields.remove("title") }
+        let edit = read_edit(input, a.now(), { _ => 0 }, a.lang)?
+        if clear { edit.title = .Some("") }
+        edits.push(move edit)
+    }
+    if kind == "todo" && !ids.is_empty() && predecessor(a.book, ids) { return .None }
+    let cmd = Command.Write { edits: move edits, reveal: false }
+    finish_write(a, apply(a.book, cmd, a.minute)?, q, kind, to)
+}

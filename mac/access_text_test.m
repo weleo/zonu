@@ -31,4 +31,16 @@ static void testNoteLines(ZonuElement *area) {
     require(NSHeight([note accessibilityFrameForRange:NSMakeRange(0, 7)]) == 72);
     note.box = NSMakeRect(30, 55, 100, 24);
     require(NSEqualRanges(note.accessibilityVisibleCharacterRange, NSMakeRange(3, 2)));
+
+    // Reading the note says which words are a link, also in a part of them.
+    ZonuElement *link = [ZonuElement new];
+    link.kind = Link;
+    link.selection = NSMakeRange(3, 3);
+    note.accessibilityChildren = @[link];
+    NSRange at;
+    NSAttributedString *read = [note accessibilityAttributedStringForRange:NSMakeRange(0, 5)];
+    require([read attribute:NSAccessibilityLinkTextAttribute atIndex:4 effectiveRange:&at] == link && NSEqualRanges(at, NSMakeRange(3, 2)));
+    require(![read attribute:NSAccessibilityLinkTextAttribute atIndex:0 effectiveRange:NULL]);
+    require(![note accessibilityAttributedStringForRange:NSMakeRange(6, 9)]);
+    require([link isAccessibilitySelectorAllowed:@selector(accessibilityPerformPress)]);
 }

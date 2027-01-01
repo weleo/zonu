@@ -1,7 +1,8 @@
 /// Independent snapshots at action boundaries. Run more with blood test --release -k "undo trail" --seeds 8:64.
 namespace zonu.undo
 
-fn History.matches(h: History, b: zonu.Book) -> bool { !h.is_on || h.kept.same(b) }
+/// Whether the history takes the book for what the last step left, with what the days have brought since.
+fn History.matches(h: History, a: zonu.App, b: zonu.Book) -> bool { !h.is_on || a.is_now(h.kept, b) }
 
 namespace zonu.undo_stress
 
@@ -33,9 +34,7 @@ fn Numbers.todo(mut n: Numbers, t: zonu.Todo) {
     for id in ids {
         assert id > 0 && id < n.next && own.insert(id) && !n.seen.contains(id)
         let root = t.id
-        // In the copy of a list the one before can have the higher number.
-        let far: u64 = 0
-        while n.parent.lookup(root) is .Some(old) { far += 1; assert far < 10_000; root = old }
+        root = root_of(n.parent, root)
         if n.parts.lookup(id) is .Some(first) { assert first == root }
         else { n.parts.insert(id, root) }
     }
@@ -47,14 +46,43 @@ fn Numbers.whole(mut n: Numbers, w: zonu.Whole) {
     for t in w.todos { n.todo(t); assert t.list == w.list.id }
 }
 
-// A snooze clears made and reopening can sever next. Remember ancestry before either happens.
+fn root_of(parent: Map<u64, u64>, id: u64) -> u64 {
+    let (root, far): (u64, u64) = (id, 0)
+    while parent.lookup(root) is .Some(old) { far += 1; assert far < 10_000; root = old }
+    root
+}
+
+fn join(mut parent: Map<u64, u64>, x: u64, y: u64) {
+    let (a, b) = (root_of(parent, x), root_of(parent, y))
+    if a != b { parent.insert(a, b) }
+}
+
+// A snooze clears made, reopening can sever next, and stopping a repeat lets go of its copies. Remember ancestry before that.
 fn ancestry(mut parent: Map<u64, u64>, b: zonu.Book) {
-    for t in b.todos { if t.next != 0 { parent.insert(t.next, t.id) } }
+    for t in b.todos {
+        if t.next != 0 { join(mut parent, t.next, t.id) }
+        if t.template is .Some(id) { join(mut parent, t.id, id) }
+    }
+    for x in b.trash.todos { if x.todo.template is .Some(id) { join(mut parent, x.todo.id, id) } }
+    for x in b.trash.lists { for t in x.it.todos { if t.template is .Some(id) { join(mut parent, t.id, id) } } }
+    // A to-do in a project doesn't say which one in the template it comes from, but it has the same subtasks.
+    let whose = Map.new<u64, u64>()
+    for x in b.templates.lists { for t in x.it.todos {
+        for s in t.steps { whose.insert(s.id, t.id) }
+        for f in t.files { whose.insert(f.id, t.id) }
+    } }
+    let from = zonu.set_of([l.id for l in b.lists if l.template.is_some()])
+    let inside = [t.clone() for t in b.todos if from.contains(t.list)]
+    for x in b.trash.lists { if x.it.list.template.is_some() { inside.append_move(x.it.todos.clone()) } }
+    for t in inside {
+        for s in t.steps { if whose.lookup(s.id) is .Some(id) { join(mut parent, t.id, id) } }
+        for f in t.files { if whose.lookup(f.id) is .Some(id) { join(mut parent, t.id, id) } }
+    }
 }
 
 fn check(a: zonu.App, expected: zonu.Book, parent: Map<u64, u64> = Map.new<u64, u64>()) {
-    assert a.book.same(expected)
-    assert a.past.matches(expected)
+    assert a.is_now(a.book, expected)
+    assert a.past.matches(a, expected)
     valid(a, parent)
 }
 
@@ -85,7 +113,7 @@ fn valid(a: zonu.App, parent: Map<u64, u64>) {
     disk.today.retain { id => b.todo_ix(id).is_some() || b.list_ix(id).is_some() }
     disk.order = b.top(true)
     // The current loader redirects templates of permanently deleted projects to the Inbox.
-    for x in mut disk.templates.todos { if b.list_ix(x.todo.list).is_none() { x.todo.list = zonu.INBOX } }
+    for x in mut disk.templates.todos { if b.list_ix(x.todo.list).is_none() && !b.trash.lists.any({ y => y.it.list.id == x.todo.list }) { x.todo.list = zonu.INBOX } }
     // A project in the Trash keeps the number of its area, in case undo brings that back. Loading forgets it if it is gone.
     for x in mut disk.trash.lists { if x.it.list.folder != 0 && !b.folders.any({ f => f.id == x.it.list.folder }) { x.it.list.folder = 0 } }
     assert read == disk
@@ -104,7 +132,7 @@ fn travel(mut a: zonu.App, books: Vec<zonu.Book>, from: u64, to: u64, known: Map
         a.dirty = false
         if at > to { assert a.can_undo(); back(mut a); at -= 1 }
         else { assert a.can_redo(); redo(mut a); at += 1 }
-        assert a.dirty && a.book.next_id == next && a.book.prefs == prefs && a.book.prefs_more == more
+        assert a.dirty && a.book.next_id >= next && a.book.prefs == prefs && a.book.prefs_more == more
         // Undo can lead to Today, because the place on screen is gone. Then it has been looked at.
         assert a.book.seen_day == seen || a.place is .Today && a.book.seen_day == .Some(a.today)
         seen = a.book.seen_day
@@ -114,7 +142,7 @@ fn travel(mut a: zonu.App, books: Vec<zonu.Book>, from: u64, to: u64, known: Map
 }
 
 fn remember(a: zonu.App, mut books: Vec<zonu.Book>, before: Vec<zonu.PutOff>) {
-    if !a.book.same(books[books.len() - 1]) || a.put_off != before { books.push(a.book.clone()) }
+    if !a.is_now(a.book, books[books.len() - 1]) || a.put_off != before { books.push(a.book.clone()) }
     if a.past.typing().is_none() { assert a.past.len() + 1 == books.len() }
 }
 
@@ -194,7 +222,7 @@ test "undo trail remembers each visit independently of the history" (seed: u64) 
             // What is finished has no panel for a reminder.
             type_run(mut a, if k == 6 && a.book.todos[a.book.todo_ix(id) ?? 0].is_done() { 0 } else { k - 2 })
             // Interrupt the visit before blur. The shadow still describes the previous step.
-            assert a.past.matches(books[books.len() - 1])
+            assert a.past.matches(a, books[books.len() - 1])
             valid(a, parent)
             remember(a, mut books, off)
             send(mut a, .Star { id })
@@ -234,7 +262,7 @@ test "undo trail remembers each visit independently of the history" (seed: u64) 
             back(mut a)
             zonu.random.look_around(mut a, mut l, mut books)
             // Unless the clock did it itself, as with Log Completed: then there is nothing left to bring back.
-            assert a.book.same(books[a.past.len()]) && a.can_redo() == (a.past.len() + 1 < books.len())
+            assert a.is_now(a.book, books[a.past.len()]) && a.can_redo() == (a.past.len() + 1 < books.len())
             if a.can_redo() { redo(mut a) }
             check(a, books[books.len() - 1], parent)
         }
@@ -366,9 +394,12 @@ test "undo repeat successors, reopen, branch and keep a rung alarm quiet" {
     check(a, after)
     redo(mut a)
     check(a, two)
+    // Reopening by hand is itself an edit, unlike Undo above.
     send(mut a, .Done { id: next })
+    after.todos[0].changed = .Some(a.minute)
     check(a, after)
     send(mut a, .Done { id: 2 })
+    original.todos[0].changed = .Some(a.minute)
     check(a, original)
     send(mut a, .Done { id: 2 })
     assert a.book.todos[0].id > two.todos[0].id

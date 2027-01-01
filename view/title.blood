@@ -75,7 +75,13 @@ fn piece(ax: bool, mut v: ui.View<zonu.Msg>, n: u64, text: str, from: u64, to: u
         // A wrapped link has one keyboard target. The pointer can still open any part.
         if !url.is_empty() {
             if ax { v.describe_label(url) }
-            v.on_click(.Note { act: .Open { url: url.clone() } })
+            v.on_click(.Note { act: .Open { urls: [url.clone()] } })
+            v.on_input_masked(ui.InputMask.of(.Down), { move e =>
+                if e.kind is .Down { button: .Left, .. } && e.mods.cmd {
+                    return .Send(zonu.Msg.Note { act: .Open { urls: [url.clone()], background: true } })
+                }
+                .Pass
+            })
         } else if ax { v.decorative() }
     }
 }
@@ -100,6 +106,7 @@ pub fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f32, bel
     let text = a.title.shown()
     let wide = advances(mut v, text, font())
     let lines = zonu.note.wrap(text, width, { k => wide[k] })
+    let links = if a.title.marked.is_empty() { zonu.markdown.addresses(text) } else { [] }
     let rows = if a.title.on { lines.len() } else { std.num.min(lines.len(), REST) }
     let tall = rows.to_f32() * LINE
     let ink = if t.is_done() { a.colors.faint() } else { a.colors.ink() }
@@ -113,21 +120,31 @@ pub fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f32, bel
         v.on_key(.Escape, ui.Mods {}, .Escape)
         if a.title.passes_undo() { zonu.shortcuts.undo(mut v) }
         v.on_input({ move e =>
+            if a.title.marked.is_empty() && zonu.popups.menu_point(a, e) is .Some(point) {
+                let at = if e.kind is .Key { .. } { a.title.field.selection.caret } else { spot(text, lines, wide, e.x, e.y).0 }
+                return zonu.spell.menu(.Title, at, point)
+            }
             match e.kind {
                 .Down { button: .Left, .. } => {
                     let (at, late) = spot(text, lines, wide, e.x, e.y)
-                    .Send(zonu.Msg.Title { act: .Press { at, late, x: e.x, extend: e.mods.shift, ns: e.time_ns } })
+                    let link = zonu.field_links.title_hit(text, links, lines, wide, e)
+                    if e.mods.cmd && link is .Some(url) { return .Send(.Note { act: .Open { urls: [url.clone()], background: true } }) }
+                    .Send(zonu.Msg.Title { act: .Press { at, late, x: e.x, extend: e.mods.shift, ns: e.time_ns, link } })
                 }
                 .Move => if a.title.field.pointer.down {
                     let (at, late) = spot(text, lines, wide, e.x, e.y)
                     .Send(zonu.Msg.Title { act: .Drag { at, late } })
                 } else { .Pass }
                 .Up { button: .Left } => .Send(zonu.Msg.Title { act: .Release })
-                .Cancel => .Send(zonu.Msg.Title { act: .Release })
+                .Cancel => .Send(zonu.Msg.Title { act: .Cancel })
                 .Focus => .Send(zonu.Msg.Title { act: .Focus { on: true } })
                 .Blur => .Send(zonu.Msg.Title { act: .Focus { on: false } })
                 .Composing { text: marked, .. } => .Send(zonu.Msg.Title { act: .Composing { text: marked.clone() } })
                 .Key { key, .. } => {
+                    if a.title.marked.is_empty() && zonu.shortcuts.matches(a, "link", key, e.mods) {
+                        let s = a.title.field.selection
+                        return zonu.field_links.key(text, (s.start(), s.end()))
+                    }
                     if key is .Down && e.mods == (ui.Mods {}) && !below.stops.is_empty() && a.title.marked.is_empty() {
                         let caret = a.title.field.selection.caret
                         let row = zonu.note.line_of(lines, caret, a.title.late)
@@ -151,12 +168,15 @@ pub fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, width: f32, bel
             if a.ax { v.decorative() }
         }
         let tags = zonu.tags.find(text)
+        for link in links { tags.push(link) }
+        if !links.is_empty() { tags.sort() }
         for n in 0..rows {
             v.col_ix(n, ui.Box { pad: ui.Insets { left: 0.0, top: n.to_f32() * LINE, right: 0.0, bottom: 0.0 } }) { mut v =>
                 let l = lines[n]
                 let more = n + 1 == rows && rows < lines.len()
                 if more { l = shorter(text, l, wide, width - v.measure_text("…", font())) }
                 v.stack("row", ui.Box { h: zonu.look.fixed(LINE) }) { mut v =>
+                    zonu.spell.title(a, mut v, l, wide)
                     line(a, mut v, text, l, wide, tags, font(), ink, if t.is_done() { ink } else { a.colors.brand() }, LINE)
                     if more { dots(mut v, reach(wide, l.from, l.to), ink) }
                 }

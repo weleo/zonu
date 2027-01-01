@@ -10,7 +10,16 @@ priv fn claim(id: u64, mut used: Set<u64>, mut next: u64) -> u64 {
     fresh
 }
 
+/// Remember the old number of a copy only when it changed. Once the templates themselves have their
+/// numbers we can tell apart predecessors that used to have the same number in different series.
+priv fn claim_copy(id: u64, template: Option<u64>, mut used: Set<u64>, mut next: u64, mut was: Map<u64, u64>) -> u64 {
+    let now = claim(id, mut used, mut next)
+    if now != id && template.is_some() { was.insert(now, id) }
+    now
+}
+
 fn Book.mend_ids(mut b: zonu.Book) {
+    let was = Map.new<u64, u64>()
     let first_fresh = b.next_id
     let used = Set.with_capacity<u64>(b.lists.len() + b.folders.len() + b.todos.len())
     // Keep the first list or folder with each number as the home of its contents.
@@ -18,7 +27,7 @@ fn Book.mend_ids(mut b: zonu.Book) {
     let lists = Map.new<u64, u64>()
     for l in mut b.lists {
         let old = l.id
-        l.id = claim(old, mut used, mut b.next_id)
+        l.id = claim_copy(old, l.template, mut used, mut b.next_id, mut was)
         if !lists.contains(old) { lists.insert(old, l.id) }
     }
     let folders = Map.new<u64, u64>()
@@ -36,7 +45,7 @@ fn Book.mend_ids(mut b: zonu.Book) {
     for t in mut b.todos {
         t.list = lists.lookup(t.list) ?? INBOX
         let old = t.id
-        t.id = claim(old, mut used, mut b.next_id)
+        t.id = claim_copy(old, t.template, mut used, mut b.next_id, mut was)
         if old != t.id && old != 0 {
             // A collision with a list or folder still leaves a unique successor.
             // Two to-dos with this id make it unsafe to retract either of them.
@@ -48,7 +57,8 @@ fn Book.mend_ids(mut b: zonu.Book) {
     if !successors.is_empty() {
         for t in mut b.todos { t.next = successors.lookup(t.next) ?? t.next }
     }
-    b.mend_marks(lists, folders, first_fresh, mut used)
+    b.mend_marks(lists, folders, first_fresh, mut used, mut was)
+    if !was.is_empty() { b.mend_follows(move was) }
 }
 
 priv fn Todo.mend_inside(mut t: zonu.Todo, first_fresh: u64, mut next: u64) {
@@ -72,8 +82,8 @@ priv fn List.mend_inside(mut l: zonu.List) {
 }
 
 /// Returns the numbers that its headings had, with those they have now.
-priv fn Whole.mend_whole(mut w: zonu.Whole, tags: Map<u64, u64>, folders: Map<u64, u64>, first_fresh: u64, mut used: Set<u64>, mut next: u64) -> Map<u64, u64> {
-    let id = claim(w.list.id, mut used, mut next)
+priv fn Whole.mend_whole(mut w: zonu.Whole, tags: Map<u64, u64>, folders: Map<u64, u64>, first_fresh: u64, mut used: Set<u64>, mut next: u64, mut was: Map<u64, u64>) -> Map<u64, u64> {
+    let id = claim_copy(w.list.id, w.list.template, mut used, mut next, mut was)
     w.list.id = id
     if w.list.folder != 0 { w.list.folder = folders.lookup(w.list.folder) ?? 0 }
     w.list.mend_inside()
@@ -85,19 +95,21 @@ priv fn Whole.mend_whole(mut w: zonu.Whole, tags: Map<u64, u64>, folders: Map<u6
         h.list = id
         if !inside.contains(old) { inside.insert(old, h.id) }
     }
+    let away = set_of([h.id for h in w.headings if h.archived.is_some()])
     for t in mut w.todos {
-        t.id = claim(t.id, mut used, mut next)
+        t.id = claim_copy(t.id, t.template, mut used, mut next, mut was)
         t.list = id
         t.mend_inside(first_fresh, mut next)
         mend_tags(mut t.tags, tags)
         if t.heading is .Some(h) { t.heading = inside.lookup(h) }
+        t.leave_archived(away)
     }
     inside
 }
 
 /// Tags, headings, templates, the Trash and the order of Today: everything that 0.3.0 didn't have yet. Its to-dos and
 /// lists have their numbers already and keep them.
-priv fn Book.mend_marks(mut b: zonu.Book, lists: Map<u64, u64>, folders: Map<u64, u64>, first_fresh: u64, mut used: Set<u64>) {
+priv fn Book.mend_marks(mut b: zonu.Book, lists: Map<u64, u64>, folders: Map<u64, u64>, first_fresh: u64, mut used: Set<u64>, mut was: Map<u64, u64>) {
     let tags = Map.new<u64, u64>()
     for t in mut b.tags {
         let old = t.id
@@ -132,13 +144,13 @@ priv fn Book.mend_marks(mut b: zonu.Book, lists: Map<u64, u64>, folders: Map<u64
     let gone = Map.new<u64, u64>()
     for x in mut b.templates.lists {
         let old = x.it.list.id
-        let _ = x.it.mend_whole(tags, folders, first_fresh, mut used, mut b.next_id)
+        let _ = x.it.mend_whole(tags, folders, first_fresh, mut used, mut b.next_id, mut was)
         if !projects.contains(old) { projects.insert(old, x.it.list.id) }
     }
     for x in mut b.trash.lists {
         let old = x.it.list.id
         // A single to-do in the Trash, or a template, can stand under a heading that went with its list.
-        for (from, to) in x.it.mend_whole(tags, folders, first_fresh, mut used, mut b.next_id).entries() {
+        for (from, to) in x.it.mend_whole(tags, folders, first_fresh, mut used, mut b.next_id, mut was).entries() {
             homes.insert(to, x.it.list.id)
             if !headings.contains(from) { headings.insert(from, to) }
         }
@@ -154,25 +166,26 @@ priv fn Book.mend_marks(mut b: zonu.Book, lists: Map<u64, u64>, folders: Map<u64
         mend_tags(mut x.todo.tags, tags)
         x.todo.mend_heading(headings, homes)
     }
-    for t in mut b.todos { if t.template is .Some(id) { t.template = templates.lookup(id) } }
-    for l in mut b.lists { if l.template is .Some(id) { l.template = projects.lookup(id) } }
+    for t in mut b.todos { t.keep_template(templates) }
+    for l in mut b.lists { l.keep_template(projects) }
     for x in mut b.trash.lists {
-        if x.it.list.template is .Some(id) { x.it.list.template = projects.lookup(id) }
-        for t in mut x.it.todos { if t.template is .Some(id) { t.template = templates.lookup(id) } }
+        x.it.list.keep_template(projects)
+        for t in mut x.it.todos { t.keep_template(templates) }
     }
     for x in mut b.templates.lists {
-        if x.it.list.template is .Some(id) { x.it.list.template = projects.lookup(id) }
-        for t in mut x.it.todos { if t.template is .Some(id) { t.template = templates.lookup(id) } }
+        x.it.list.keep_template(projects)
+        for t in mut x.it.todos { t.keep_template(templates) }
     }
-    for x in mut b.templates.todos { if x.todo.template is .Some(id) { x.todo.template = templates.lookup(id) } }
+    for x in mut b.templates.todos { x.todo.keep_template(templates) }
     for x in mut b.trash.todos {
-        x.todo.id = claim(x.todo.id, mut used, mut b.next_id)
+        x.todo.id = claim_copy(x.todo.id, x.todo.template, mut used, mut b.next_id, mut was)
         x.todo.list = lists.lookup(x.todo.list) ?? (gone.lookup(x.todo.list) ?? 0)
         x.todo.mend_inside(first_fresh, mut b.next_id)
         mend_tags(mut x.todo.tags, tags)
         x.todo.mend_heading(headings, homes)
-        if x.todo.template is .Some(id) { x.todo.template = templates.lookup(id) }
+        x.todo.keep_template(templates)
     }
+    b.leave_archived()
     b.mend_today()
 }
 
@@ -216,5 +229,54 @@ priv fn Book.untangle_tags(mut b: zonu.Book) {
             if seen[next] == start + 1 { b.tags[next].parent = .None; break }
             i = next
         }
+    }
+}
+
+/// Without a template nothing says any more which copy came before.
+priv fn Todo.keep_template(mut t: zonu.Todo, of: Map<u64, u64>) {
+    if t.template is .Some(id) { t.template = of.lookup(id) }
+    if t.template is .None { t.follows = .None }
+}
+
+priv fn List.keep_template(mut l: zonu.List, of: Map<u64, u64>) {
+    if l.template is .Some(id) { l.template = of.lookup(id) }
+    if l.template is .None { l.follows = .None }
+}
+
+/// Only a unique predecessor in the same series is safe to follow. A missing one may have been
+/// erased for good, in which case the chain keeps its gap.
+priv struct Chains {
+    was: Map<u64, u64>
+    copies: Map<(u64, u64), u64> = Map.new<(u64, u64), u64>()
+}
+
+priv fn Chains.note(mut c: Chains, template: Option<u64>, id: u64) {
+    let .Some(of) = template else { return }
+    let key = (of, c.was.lookup(id) ?? id)
+    let now = if c.copies.contains(key) { 0u64 } else { id }
+    c.copies.insert(key, now)
+}
+
+priv fn Chains.before(c: Chains, template: Option<u64>, follows: Option<u64>) -> Option<u64> {
+    let old = follows?
+    let id = c.copies.lookup((template?, old)) ?? old
+    if id == 0 { .None } else { .Some(id) }
+}
+
+priv fn Book.mend_follows(mut b: zonu.Book, move was: Map<u64, u64>) {
+    let c = Chains { was: move was }
+    for t in b.todos { c.note(t.template, t.id) }
+    for l in b.lists { c.note(l.template, l.id) }
+    for x in b.trash.todos { c.note(x.todo.template, x.todo.id) }
+    for x in b.trash.lists {
+        c.note(x.it.list.template, x.it.list.id)
+        for t in x.it.todos { c.note(t.template, t.id) }
+    }
+    for t in mut b.todos { t.follows = c.before(t.template, t.follows) }
+    for l in mut b.lists { l.follows = c.before(l.template, l.follows) }
+    for x in mut b.trash.todos { x.todo.follows = c.before(x.todo.template, x.todo.follows) }
+    for x in mut b.trash.lists {
+        x.it.list.follows = c.before(x.it.list.template, x.it.list.follows)
+        for t in mut x.it.todos { t.follows = c.before(t.template, t.follows) }
     }
 }

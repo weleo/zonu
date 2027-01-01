@@ -35,7 +35,8 @@ test "every line of the sheet has a number that leads back to its item" {
         if row.starts_with(">") || row == "0" || row.starts_with("0\t") { continue }
         let part = row.split("\t")
         assert part.len() == 4 && part[0] == "$next" && !part[1].is_empty()
-        assert zonu.menu.item(next) is .Some(_)
+        // Two commands with one number would do the same.
+        assert zonu.menu.item(next) is .Some(i) && zonu.menu.number(i) == next.to_u64()
         if !part[2].is_empty() {
             let chord = "${part[3]} ${part[2]}"
             assert !keys.contains(chord)
@@ -43,7 +44,26 @@ test "every line of the sheet has a number that leads back to its item" {
         }
         next += 1
     }
-    assert next > 20 && next < 125 && zonu.menu.item(next) is .None && zonu.menu.item(0) is .None
+    // Leave room for Check for Updates and Restart even in a build without the updater.
+    // The first number that isn't a command's is the one of Redo.
+    let last = next - 1 + (if zonu.UPDATE_KEY.is_empty() { 2u32 } else { 0u32 })
+    assert next > 20 && last.to_u64() < zonu.menu.REDO && zonu.menu.item(next) is .None && zonu.menu.item(0) is .None
+}
+
+test "Create Introduction adds a fresh project and schedules a save each time" {
+    let a = start()
+    for n in 1..3u64 {
+        let next = a.book.next_id
+        a.dirty = false
+        choose(mut a, .First)
+        assert a.dirty && a.place == .List { id: next }
+        assert a.book.todos.len() == 3 + 9 * n && a.book.todos[0].title == "one"
+        assert a.book.next_id == next + 13 && !a.book.prefs.add_on_top
+    }
+    a.book.next_id = std.u64.MAX - 13
+    a.dirty = false
+    choose(mut a, .First)
+    assert !a.dirty && a.book.todos.len() == 21 && a.book.next_id == std.u64.MAX - 13
 }
 
 test "Complete, Star and Delete act on what is chosen" {
@@ -258,7 +278,7 @@ test "manual updates need separate clicks to download and restart, and leave the
 
 /// Whether Undo and Redo are grey.
 fn grey(a: zonu.App, field: bool = false) -> (bool, bool) {
-    let more = zonu.menu.state(a, field).0[1]
+    let more = zonu.menu.state(a, field).0[2]
     (more >> 62 & 1 == 0, more >> 61 & 1 == 0)
 }
 
@@ -315,6 +335,29 @@ test "Duplicate on a selected project copies its children and leaves the origina
     assert a.book.lists.len() == 3 && a.book.todos.len() == 6
     assert [t.clone() for t in a.book.todos if t.list == id] == was
     assert zonu.store.parse(std.json.encode(a.book)) == .Some(a.book.clone())
+}
+
+test "finishing from a project page asks about its children and a selected child takes priority" {
+    let a = start()
+    let id = a.book.add_list("Work")
+    for t in mut a.book.todos { t.list = id }
+    a.go(.List { id })
+    choose(mut a, .NewHeading)
+    assert a.heading_draft.is_some() && !can(a, .Complete) && !can(a, .Cancel)
+    tell(mut a, .Heading { act: .Leave })
+    for item in [zonu.menu.Item.Complete, .Cancel] {
+        a.title_bar.front = false
+        assert !can(a, item) && zonu.menu.msgs(a, item).is_empty()
+        a.title_bar.front = true
+        assert can(a, item)
+        choose(mut a, item)
+        assert a.popup is .Ask && a.question == .Some(.Finish { ids: [id], cancel: item is .Cancel, open: 3 })
+        tell(mut a, .Escape)
+        assert a.book.todos.all({ t => !t.is_done() })
+    }
+    a.pick(a.book.todos[0].id, .One)
+    choose(mut a, .Cancel)
+    assert a.question.is_none() && a.book.todos[0].canceled.is_some() && a.book.lists[1].done_at.is_none()
 }
 
 test "Show Later Items works in a project only, and Next Action Steps have one tick" {

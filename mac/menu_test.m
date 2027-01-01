@@ -10,7 +10,7 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
     return 1;
 }
 
-void zonu_menu_state(uint64_t, uint64_t, uint64_t, uint64_t);
+void zonu_menu_state(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 void zonu_menu_dock(const uint8_t *sheet, size_t length);
 uint32_t zonu_menu_next(void);
 void zonu_menu_history(const uint8_t *text, size_t length);
@@ -90,10 +90,10 @@ int main(void) {
             // The second word must not alias the first.
             NSUInteger original = find.tag;
             find.tag = 67;
-            zonu_menu_state(0, 8, 0, 8);
+            zonu_menu_state(0, 8, 0, 0, 8, 0);
             [edit update];
             if (!find.enabled || find.state != NSControlStateValueOn) bad = 1;
-            zonu_menu_state(8, 0, 8, 0);
+            zonu_menu_state(8, 0, 0, 8, 0, 0);
             [edit update];
             if (find.enabled || find.state != NSControlStateValueOff) bad = 1;
             find.tag = original;
@@ -109,13 +109,22 @@ int main(void) {
             NSEvent *k = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand
                 timestamp:0 windowNumber:0 context:nil characters:@"k" charactersIgnoringModifiers:@"k" isARepeat:NO keyCode:40];
             for (int tag = 5; tag >= 4; tag--) {
-                zonu_menu_state(1ULL << tag, 0, 0, 0);
+                zonu_menu_state(1ULL << tag, 0, 0, 0, 0, 0);
                 if (![NSApp.mainMenu performKeyEquivalent:k] || zonu_menu_next() != tag || zonu_menu_next()) bad = 1;
+            }
+            // Complete and Cancel both share a key with the note, at the same time.
+            put(@"3\tFind\tk\t5\n4\tComplete Task\tk\t97\n5\tComplete\tk\t1\n1\tCancel Task\tk\t69\n");
+            NSEvent *c = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand | NSEventModifierFlagOption
+                timestamp:0 windowNumber:0 context:nil characters:@"k" charactersIgnoringModifiers:@"k" isARepeat:NO keyCode:40];
+            for (int note = 0; note < 2; note++) {
+                zonu_menu_state(note ? 1 << 1 | 1 << 4 : 1 << 3 | 1 << 5, 0, 0, 0, 0, 0);
+                if (![NSApp.mainMenu performKeyEquivalent:k] || zonu_menu_next() != (note ? 4 : 5)) bad = 1;
+                if (![NSApp.mainMenu performKeyEquivalent:c] || zonu_menu_next() != (note ? 1 : 3) || zonu_menu_next()) bad = 1;
             }
             // The toolkit's Undo and Redo are grey as long as there is nothing. The window hears ⌘Z all the same.
             history.itemArray[0].keyEquivalent = @"z";
             for (int has = 0; has < 4; has++) {
-                zonu_menu_state(0, (uint64_t)(has & 1) << 62 | (uint64_t)(has >> 1) << 61, 0, 0);
+                zonu_menu_state(0, 0, (uint64_t)(has & 1) << 62 | (uint64_t)(has >> 1) << 61, 0, 0, 0);
                 [history update];
                 same(@"Undo and Redo", ([NSString stringWithFormat:@"%d %d", history.itemArray[0].enabled, history.itemArray[1].enabled]),
                      ([NSString stringWithFormat:@"%d %d", has & 1, has >> 1]));
@@ -126,7 +135,7 @@ int main(void) {
             zonu_menu_history((const uint8_t *)"Undo\nRedo Star", 14);
             [history update];
             same(@"what they are called later", titles(history), @"Undo|Redo Star");
-            zonu_menu_state(0, 0, 0, 0);
+            zonu_menu_state(0, 0, 0, 0, 0, 0);
             Hearer *hearer = [Hearer new];
             NSApp.delegate = hearer;
             [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand timestamp:0
@@ -149,12 +158,12 @@ int main(void) {
         zonu_menu_dock((const uint8_t *)rows, strlen(rows));
         NSMenu *dock = [helper applicationDockMenu:NSApp];
         same(@"the Dock menu", titles(dock), @"Quick|-|Today");
-        zonu_menu_state(1 << 3 | 1 << 5, 0, 0, 0);
+        zonu_menu_state(1 << 3 | 1 << 5, 0, 0, 0, 0, 0);
         [dock update];
         [dock performActionForItemAtIndex:0];
         [dock performActionForItemAtIndex:2];
         uint32_t first = zonu_menu_next(), second = zonu_menu_next(), third = zonu_menu_next();
-        same(@"what was chosen in it", ([NSString stringWithFormat:@"%u %u %u %u", first, second, third, zonu_menu_next()]), @"3 127 5 0");
+        same(@"what was chosen in it", ([NSString stringWithFormat:@"%u %u %u %u", first, second, third, zonu_menu_next()]), @"3 191 5 0");
         if (!bad) puts("ok: mac/menu.m");
         return bad;
     }
