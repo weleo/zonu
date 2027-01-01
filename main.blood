@@ -131,7 +131,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         let troubles = zonu.trouble.Troubles {}
         let writable = true
         let recovery = ""
-        let had_book = std.sys.Fs.exists(zonu.store.file(dir)) ?? false
+        let had_book = std.sys.Fs.exists(zonu.store.file(dir)) ?? true
         let book = match home.load(lang, today, minute) {
             .Book { book } => book
             .Repaired { book } => {
@@ -162,7 +162,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         let painter = fork { zonu.wall.prepare(scene, early) }
         defer std.tasks.Task.join_ok(move painter)
         let a = zonu.App { book: move book, lang, today, minute, month: zonu.dates.first_of_month(today), home: zonu.tilde(dir, std.sys.home_dir() ?? "") }
-        if intact { a.log_yesterday() }
+        if intact { a.log_yesterday(); a.bring_repeats() }
         zonu.host.theme(a.book.prefs.theme)
         a.deletions = zonu.Deletions.new(zonu.host.random())
         a.colors = zonu.host.colors()
@@ -171,8 +171,11 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
         a.date_style = zonu.host.Mac.date_style()
         a.arrivals()
         a.keys = zonu.keys.Editor { map: home.load_keys().checked(), native: true }
+        a.keys.map.adapt(zonu.host.keyboard())
         a.travel.letters = zonu.host.letters()
         a.updates.can_install = intact
+        // The book is new, so what explains Zonu is the page to open on.
+        if intact && !had_book { a.place = a.book.first_place(); a.dirty = true }
         if intact && zonu.CHANNEL is .Stable { a.news = home.updated(zonu.VERSION, had_book) }
         zonu.link.Mac.begin()
         zonu.drag.Drag.begin()
@@ -361,7 +364,8 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                 if zonu.adding.follow(mut a, mut w.session.scene) { again = true }
                 if zonu.tagpicker.follow(a, mut w.session.scene) { again = true }
                 if zonu.travel_view.follow(mut a, mut w.session.scene) { again = true }
-                if a.popup is .EditList | .Scenes && zonu.sheets.follow(mut a, mut w.session.scene) { again = true }
+                if zonu.mover.follow(a, mut w.session.scene) { again = true }
+                if a.popup is .Scenes && zonu.sheets.follow(mut a, mut w.session.scene) { again = true }
                 if zonu.date_picker.follow(mut a, w.session.scene) { again = true }
                 r.restore_slot(slot, move w)
                 if again { r.invalidate(.Main) }
@@ -411,7 +415,10 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     zoomed = true
                 }
             }
-            let (colors, title) = (zonu.host.colors(), zonu.host.title_bar(a.title_bar, scale))
+            // The window may have gone to a screen with larger dots.
+            let dot = a.colors.pixel
+            r.with_window(.Main) { mut w => if w.window_display() is .Some(d) && d.scale > 0.0 { dot = 1.0 / d.scale } }
+            let (colors, title) = (zonu.look.Colors { pixel: dot, zoom: scale, ..zonu.host.colors() }, zonu.host.title_bar(a.title_bar, scale))
             let week = zonu.host.Mac.week_start().to_i64()
             if colors != a.colors || title != a.title_bar || week != a.system_week || zonu.host.Mac.date_style() != a.date_style {
                 a.system_week = week
@@ -476,6 +483,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             let capture = a.keys.recording.clone()
             let layout = zonu.host.Mac.layout_changed() != 0
             if layout { a.travel.letters = zonu.host.letters(); r.invalidate(.Main) }
+            if layout || a.keys.changed { a.keys.map.adapt(zonu.host.keyboard()) }
             if first_turn || layout || recording != capture || a.keys.changed {
                 if recording != capture {
                     // A click on another command took the keyboard from the first, so start afresh.
@@ -483,7 +491,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     if !capture.is_empty() { zonu.host.Mac.record(1) }
                     recording = capture.clone()
                 }
-                if first_turn || a.keys.changed {
+                if first_turn || layout || a.keys.changed {
                     if a.keys.changed {
                         if (try home.save_keys(a.keys.map)) is .Err(_) {
                             a.keys.notice = lang.key_failed()
@@ -619,13 +627,16 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
             }
             crept = r.now_ns()
             if a.drag is .Some(d) {
-                let over = list_at(mut r, a.book, d.x, d.y)
+                let under = list_at(mut r, a.book, d.x, d.y)
+                let over = if a.drag_goes_to(d.id, under) { under } else { 0 }
                 if over != d.over { r.send(mut a, .Main, .DragOver { list: over }, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
             }
             let dropped = std.mem.replace(mut a.dropped, .None)
             if dropped is .Some(d) {
                 let list = list_at(mut r, a.book, d.x, d.y)
-                r.send(mut a, .Main, .DropOn { id: d.id, list, moved: d.moved }, { mut a, move msg, mut c => a.update(move msg, mut c) })
+                // Over a place that takes no heading nothing happens.
+                let refused = list != 0 && !a.drag_goes_to(d.id, list)
+                r.send(mut a, .Main, .DropOn { id: d.id, list: if refused { 0 } else { list }, moved: if refused { 0 } else { d.moved } }, { mut a, move msg, mut c => a.update(move msg, mut c) })
             }
             if zonu.adding.landed(mut a) is .Some(msg) { r.send(mut a, .Main, move msg, { mut a, move msg, mut c => a.update(move msg, mut c) }) }
             if a.reveal != ui.NO_KEY {
@@ -724,6 +735,7 @@ fn run(input: std.sync.Channel<zonu.updates.Request>, out: std.sync.Channel<zonu
                     loose = false
                     let _ = troubles.saved(mut a)
                     access.forget(mut r)
+                    desk.choosing = 0 // A file question belongs to the old book.
                     reminders.restored(mut a)
                     services.forget()
                     outside.restored(mut a)

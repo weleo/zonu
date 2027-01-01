@@ -21,6 +21,24 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Today can be one list in an order of your own, or grouped by project and area. Choose in Settings → General.
 - ⌘D duplicates the selected to-dos right below the originals. A copy starts open, without the repeat.
 - ⌘L shows the selected to-do in its project or area.
+- Folders are now areas, and lists are projects. An area has a page with its projects and its own to-dos, and what is for
+  later stays folded at its foot. Every page has its name on top.
+- A project has a start, a deadline, tags and a note on top of its page, and a ring that fills as you complete what’s in it.
+  Click the ring to finish the project. If something is still open, Zonu asks what should happen to it.
+- ⇧⌘M moves to-dos to a project, an area or a heading, and projects to an area. Type to find the place, or to make a new project.
+- The sidebar shows the deadlines of projects, in red once they are due, and Later Projects has those that wait. Go to All
+  Projects for everything, also what is finished.
+- New projects and areas get their names right where they appear. Click a name on top of a page to change it. Hold ⌘ while
+  you click the triangle of an area to open or close all of them, or ⌥⌘ to open only that one.
+- Deleting an area says first how many projects and to-dos go to the Trash with it.
+- Headings divide a project: ⇧⌘N adds one below the selected to-do, and ⌥⇧⌘N puts the selected to-dos under it. Return or a
+  double-click renames a heading.
+- Drag a heading, or press ⌘↑ and ⌘↓, and all its to-dos come along. Drop it on another project in the sidebar to move it
+  there. Above loose to-dos, it takes them over. Headings and to-dos can be selected, moved, copied and deleted together.
+- Right-click a heading to duplicate it, make a project of it, archive it or delete it. Zonu asks what becomes of to-dos
+  that are still open.
+- Copy a heading or a whole project and paste it into another: headings come along with their to-dos. With a heading
+  selected, pasted lines go under it.
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
   name, forgives a slip, and takes you there with Return. Before you type it shows where you were last. ⌘F, the search box
   and pulling a list down with the trackpad open it too.
@@ -33,7 +51,15 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - The toolbar has New To-Do, When, Move and Quick Search, and what doesn’t fit is under More, with Scene and Print. Rest the
   pointer on a button to see its shortcut. ⌥⌘T hides the toolbar.
 - Continue Search also finds finished projects. Press Return or ⌘→ to open one with everything in it.
+- Repeats have a dialog of their own (⇧⌘R): on several weekdays, on dates, the last day or the third Tuesday of a month,
+  regularly or counted from when you were done, with an end, a deadline, a reminder and the next dates to check. Or type it:
+  “Back up the Mac every month on the last Friday at 9am”.
+- A repeating to-do now comes on its day, whether or not you did the last one. View → Repeating shows them all, to pause,
+  resume, stop, move or make the next one early. Whole lists can repeat too. Repeats you already have go on as before until
+  you change them in the new dialog.
 - Reminders come even when Zonu isn’t running. Zonu hands the next 64 to macOS ahead of time.
+- A repeating reminder that the Mac slept through rings once when it wakes and says that it is late. Of several that were
+  missed only the latest rings.
 - A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
 - Select text in another app and choose Services → Add to Zonu. It becomes a to-do in your Inbox, with a link to where it’s
   from if that app gives one, as Safari does.
@@ -91,15 +117,24 @@ Zonu was called Ding until 0.1.0. What that version had is in
   the rest. ⌃Escape shows everything again.
 - The results for a tag also name the projects that have it, even with nothing to do in them. Quick Search finds a tag that
   is only a `#word` in older titles by its name, and a right-click on the heading of a folder or list opens its menu, with Tags….
+- Search results and the Trash can be filtered by tag, too. In an open to-do, click a tag to choose it, press Delete to take it
+  away, or double-click it to open the picker.
 - Window → Tags (⌃⌘T) shows all tags as a tree. Rename, move, nest and delete them there; to-dos keep up with every change.
 - Give a tag a letter or digit in Window → Tags: right-click it and choose Set key…. ⌃ with that key gives the tag to
   what you selected or takes it away, and ⌃⌥ with it shows only what has the tag.
 - AppleScript renames tags as the Tags window does, also where Trash or a repeating to-do has them.
+- AppleScript can delete a tag that is in use, with the tags under it. ⌘Z brings them back everywhere.
+- ⌘↑ and ⌘↓ move what you selected up or down in Today, Anytime, Someday, areas and starred to-dos too, each to-do within
+  its own project.
+- Shortcuts suit your keyboard: where no key types a character such as [ or /, the key in its place does the job. Settings →
+  Shortcuts shows the ones you have and now lists ⇧↑, ⇧↓, ⇧F10 and ⌃Escape as well.
+- Quick Add can have a shortcut with Option alone, such as ⌥Space.
 - Settings → Calendar: show the events of the calendars you choose above your to-dos in Today, Tomorrow and the next seven
   days of Upcoming, and offer a list from Reminders in the Inbox, where Import copies an entry to Zonu. File → Import from
   Reminders… copies everything at once. The originals stay in Reminders.
 - After an update Zonu tells you once and links to what is new. Help → What’s New opens it any time.
 - Type “settings” in Quick Search and press Return to open Settings.
+- A new Zonu opens on a project of nine to-dos that show you around. Help → Create Introduction makes it again.
 
 ### Changed
 
@@ -109,6 +144,8 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - A click on a link in a note opens it. To place the text cursor in a link, hold Option while you click, or use the arrow keys.
 - A calmer, warmer look: paper-like greys instead of cold ones, rounder cards, and purple for what you chose and what Zonu
   understood, such as dates, tags and links. Buttons and switches keep the accent colour of your Mac.
+- Titles stand out more: lighter tick boxes, smaller dates and details, finer lines and a paler note. What you completed
+  is easier to read by day.
 
 ## [0.3.0] - 2026-12-31
 
