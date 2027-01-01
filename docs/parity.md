@@ -104,6 +104,19 @@ items go there at once, daily or by hand, and wait in their lists until then. De
 until it is emptied, which can't be undone and also ends undo for everything before. Put Back, Log Completed, and finishing, canceling
 or reopening a project can be undone like everything else ([this part](parity/specs/08-logbook-trash.md)).
 
+Today and Tomorrow show up to 10,000 events across the eight days Zonu reads. The markers use calendar colours adjusted for
+contrast. EventKit loads on demand. The book keeps calendar and Reminders list identifiers. Each Mac also keeps its own calendar
+selection, so a synced identifier alone never turns on a calendar. Event contents stay in memory. A day with more than six events
+shows five, first those that aren’t over yet, and a row for the rest.
+
+In the Inbox, importing a reminder copies it, and the original stays in Reminders. Things deletes it. Zonu can, too, but
+`DELETES` in `core/events.blood` keeps that off until it has been tried by hand on a real Mac. The to-do is then saved before
+the original goes, and the first import warns of what EventKit can hide, such as pictures, subtasks, tags and flags. Repeats,
+places, people and URLs rule out an import in the Inbox. File → Import from Reminders copies whole lists. A local record of
+source identifiers (hashed) and to-do numbers keeps copied entries from being offered again and skips them in that import while
+the to-do is in the book or Trash. Resetting local preferences or replacing identifiers in a full sync can defeat that check.
+Of [this part](parity/specs/22-calendar.md), events in Upcoming are still missing.
+
 ## Sources
 
 Pictures: [MacUpdate](https://www.macupdate.com/app/mac/35862/wunderlist) ·
