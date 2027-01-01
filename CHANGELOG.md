@@ -24,8 +24,9 @@ Zonu was called Ding until 0.1.0. What that version had is in
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
   name, forgives a slip, and takes you there with Return. Before you type it shows where you were last. ⌘F, the search box
   and pulling a list down with the trackpad open it too.
-- ⇧⌘O shows all lists to go to, ⌘← goes back to where you were, and ⌃⌥⌘↑ and ⌃⌥⌘↓ go to the list above or below. Page Up,
-  Page Down, Home and End scroll the list.
+- ⇧⌘O shows all lists to go to, ⌘← goes back to where you were, with the tags you had filtered by, and ⌃⌥⌘↑ and ⌃⌥⌘↓ go to
+  the list above or below. Page Up, Page Down, Home and End scroll the list.
+- Continue Search also finds finished projects. Press Return or ⌘→ to open one with everything in it.
 - Reminders come even when Zonu isn’t running. Zonu hands the next 64 to macOS ahead of time.
 - A reminder’s notification has buttons: complete the to-do, or be reminded again in 15 minutes, in one or three hours, or tomorrow.
 - Select text in another app and choose Services → Add to Zonu. It becomes a to-do in your Inbox, with a link to where it’s
