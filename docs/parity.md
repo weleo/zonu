@@ -49,11 +49,11 @@ only in the web client of 2015, whose sizes match the Mac wherever both are know
 | Picking several with ⌘ and ⇧, ⌘A, then acting on all of them | yes | yes |
 | Calendar in the add bar: due date, reminder, repeat | yes | yes |
 | Hashtags, suggested while typing | yes | yes |
-| Floating toolbar with Sort and More; More also duplicates a list | yes | yes |
+| Floating toolbar with Sort and More; More also duplicates a list | yes | yes. New To-Do, When, Move and Quick Search come first; Scene and Print are in More |
 | Folder made by dropping one list on another; lists and folders dragged into order | yes | yes |
 | Each smart list Auto, Visible or Hidden | yes | Someday and Trash have no switch. Starred stays hidden while empty. |
 | Settings with the pages General, Shortcuts, Smart Lists, Notifications, Dock Icon and About (Wunderlist had Account in place of About and no Dock Icon page) | yes | yes |
-| Edit List as a sheet | yes | yes |
+| Edit List as a sheet | yes | no: names are edited where they stand, the rest is in the header and the menus |
 | Files on a to-do, dropped anywhere on the detail | yes | yes, on the open to-do |
 | Yellow note; selecting text in it; a small arrow opens it large | yes | yes |
 | Quick Add from any app with ⌃⌥W: plus and magnifier switch between adding and searching, understood dates turn blue while typing, a list picker | yes | yes, ⌃Space by default and ⌃⌥W in Classic. Zonu adds a note, a checklist, When with a reminder, a calendar, tags and a link to what is in front |
@@ -70,7 +70,7 @@ Shortcuts then: ⌘N to-do, ⌘L list, ⌘F search, ⌘D complete, ⌘⌫ delete
 ⌘1 normal view, ⌘2 without the sidebar, ⌘3 mini.
 
 On purpose different: nothing moves longer than 200 ms (the web client took 300 to 400), and dark mode, which didn't exist.
-Since the work towards [Things 3](parity/things3.md), the greys are warm, cards have corners of 6 pt, and what was blue is purple: the
+Since the work towards [Things 3](parity/things3.md), the greys are warm, cards have corners of 8 pt, and what was blue is purple: the
 chosen row, dates, tags and links. The scales of type, distances, heights and corners are at the top of `view/look.blood`.
 Quick Add also says which list a to-do it found is in.
 
@@ -82,10 +82,24 @@ Zonu has two dates where Wunderlist had one. When (⌘S, `view/date_picker.blood
 with a sun, a moon, a calendar or a leaf. The deadline (⇧⌘D) has a flag and the days left, red from the day itself on. So the
 add bar has a calendar for the start and a flag for the deadline and the repeat. Both pickers read typed dates.
 
+What is planned for later stands apart. Upcoming has the next seven days, then weeks up to the one four weeks from now, then
+months (`core/upcoming.blood`). In a list or area it is behind “Show later items”, and in Someday what belongs to active
+projects is behind a line of its own (`core/anytime.blood`, `view/folds.blood`). Only the page folds: counts, scripts and
+search see everything. Today by project is a setting; as one list it has an order of its own (`core/today.blood`).
+
 An open to-do has no panel either. It opens as a card in its list (`view/card.blood`), its neighbours stay around it, and the page
 scrolls no further than it has to. Return or a double-click opens it with the caret in the title; Escape, ⌘Return, a click beside it or
-the arrow keys close it and keep what was written. What it doesn't have yet waits as a small button at its foot. In the Trash it opens
-to be read only (`view/preview.blood`).
+the arrow keys close it and keep what was written. What it doesn't have yet waits as a small button at its foot. In the Trash a
+sheet shows it to be read (`view/trash.blood`).
+
+A new to-do starts as such a card, too: ⌘N where the add bar would put it, Space under the picked rows, and the Add button of the
+toolbar wherever it is dragged, in the list or onto the sidebar (`view/adding.blood`). Nothing is saved before there is something in
+it. In Classic ⌘N goes to the add bar, as in Wunderlist, and Space opens the row. ⇧⌘F finds in the note and the subtasks of the open
+to-do, ⌥⇧⌘F replaces there (`view/find_bar.blood`).
+
+The window goes down to 360 × 420 points (`core/window_state.blood`). Below 560 the sidebar steps aside by itself and comes back
+above that; asking for it widens the window. Its edge can be dragged, two fingers sideways hide and show it, and the toolbar
+(`core/toolbar.blood`) keeps only the buttons that fit. Zonu opens as it was left, on the page it showed last.
 
 Search differs from Wunderlist's on purpose. The box in the title bar opens Quick Search over the page (`core/travel.blood`,
 `view/travel.blood`), as typing anywhere does, and the page changes only when something is chosen. All results, also from
@@ -98,6 +112,31 @@ Completed and canceled are two states. The Logbook shows Today and then months, 
 items go there at once, daily or by hand, and wait in their lists until then. Deleted to-dos and projects stay in the Trash
 until it is emptied, which can't be undone and also ends undo for everything before. Put Back, Log Completed, and finishing, canceling
 or reopening a project can be undone like everything else ([this part](parity/specs/08-logbook-trash.md)).
+
+Folders are areas and lists are projects, in what Zonu says and does; in the saved file they keep their old names. An area's own
+to-dos are in a hidden list of that area (`core/loose.blood`). Every page begins with its name (`view/header.blood`), and the tags to
+filter by stand under it. A project also has its area, ring, start, deadline, tags and note there. Its ring shows what part of it is
+done, without what was canceled. In the sidebar the ring stands in place of Wunderlist's count, a deadline is red from its day on, and
+finished projects are gone. What is asked before a project is finished, an area is deleted or dates are lost in the Inbox hangs on
+`App.question` alone, and `view/move.blood` draws it whoever asks. A question and its answer are one step to undo
+([specs](parity/specs/09-areas-projects.md)).
+
+Text, links, messages and files from other apps become new to-dos where they are let go, or in the Inbox when files are
+dropped on the Dock icon. Copied to-dos keep everything when they are pasted. The rest of
+[this part](parity/specs/17-drag-and-drop.md) is still missing.
+
+Today, Tomorrow and the seven days of Upcoming show up to 10,000 events across the eight days Zonu reads. The markers use calendar colours adjusted for
+contrast. EventKit loads on demand. The book keeps calendar and Reminders list identifiers. Each Mac also keeps its own calendar
+selection, so a synced identifier alone never turns on a calendar. Event contents stay in memory. A day with more than six events
+shows five, first those that aren’t over yet, and a row for the rest.
+
+In the Inbox, importing a reminder copies it, and the original stays in Reminders. Things deletes it. Zonu can, too, but
+`DELETES` in `core/events.blood` keeps that off until it has been tried by hand on a real Mac. The to-do is then saved before
+the original goes, and the first import warns of what EventKit can hide, such as pictures, subtasks, tags and flags. Repeats,
+places, people and URLs rule out an import in the Inbox. File → Import from Reminders copies whole lists. A local record of
+source identifiers (hashed) and to-do numbers keeps copied entries from being offered again and skips them in that import while
+the to-do is in the book or Trash. Resetting local preferences or replacing identifiers in a full sync can defeat that check.
+Of [this part](parity/specs/22-calendar.md), only deleting from Reminders is still switched off.
 
 ## Sources
 

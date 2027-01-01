@@ -17,12 +17,26 @@ pub enum ProjectAct {
     /// Yes to `App.question`. `cancel` is what happens to open to-dos in a project: canceled, and not completed.
     Yes { cancel: bool }
     No
-    /// Opens the list of places for to-dos, or with `projects` for projects.
-    Move { ids: Vec<u64>, projects: bool }
+    /// Opens the list of places. Without `ids` it is for `App.targets()`.
+    Move { ids: Vec<u64> }
+    /// Moves them there at once.
+    Put { ids: Vec<u64>, to: zonu.Target }
     MoveQuery { text: str }
     MoveWalk { down: bool }
     /// Takes the place in this row of the list.
     MoveTo { at: u64 }
+    /// A line for the name of a new project, or of a new area. See core/naming.blood.
+    /// A project goes into the area `inside`, or into the one on screen.
+    New { area: bool, inside: u64 = 0 }
+    /// Makes a field of the name in the sidebar, or of the one on top of its `page`.
+    Rename { id: u64, page: bool }
+    /// The name is final. With `go` the page of something new opens.
+    Name { go: bool }
+    NameDrop
+    /// All areas open or close along with this one, or `only` this one is open.
+    Fold { id: u64, only: bool }
+    /// Writes the note of the project on screen.
+    Write
 }
 
 /// Something the person decides before it happens. The sheet that asks shows the numbers in it, and answers with `.Yes` or `.No`.
@@ -46,11 +60,39 @@ pub struct Mover {
     pub at: u64 = 0
 }
 
+/// Whether a list of places is for projects and not for to-dos. None for some of both, and for finished projects.
+fn App.moves_as(a: zonu.App, ids: [u64]) -> Option<bool> {
+    let n: u64 = 0
+    let index = a.book.list_index()
+    for id in ids {
+        if index.lookup(id) is .Some(i) && a.book.lists[i].is_project() {
+            if a.book.lists[i].done_at.is_some() { return .None }
+            n += 1
+        }
+    }
+    if n == 0 { .Some(false) } else if n == ids.len { .Some(true) } else { .None }
+}
+
+/// Finishes the open projects among `ids`, which may ask first. None if there are none, and core/logbook.blood does it.
+fn App.finish_rows(mut a: zonu.App, ids: [u64], cancel: bool) -> Option<zonu.Report> {
+    let open = [l.id for l in a.book.lists if l.is_project() && l.done_at.is_none() && ids.any({ id => id == l.id })]
+    if open.is_empty() { return .None }
+    if ids.any({ id => !a.book.is_project(id) }) { return .Some(zonu.Report { said: a.lang.only_projects() }) }
+    .Some(a.project_act(.Finish { ids: move open, cancel }))
+}
+
 fn App.refuse(a: zonu.App, why: zonu.Snag) -> zonu.Report { zonu.Report { said: a.lang.snag(why) } }
 
 fn App.project_act(mut a: zonu.App, move act: zonu.ProjectAct) -> zonu.Report {
+    let told = a.do_project_act(move act)
+    if a.mover.is_some() { a.popup = .Mover }
+    told
+}
+
+priv fn App.do_project_act(mut a: zonu.App, move act: zonu.ProjectAct) -> zonu.Report {
     // Showing a different row or page clears the text that hasn't been committed yet.
     if a.has_draft() && act is .Parent | .Duplicate | .Convert { .. } {
+        a.popup = .None
         return zonu.Report { said: a.lang.finish_draft() }
     }
     let ids = a.targets()
@@ -62,6 +104,12 @@ fn App.project_act(mut a: zonu.App, move act: zonu.ProjectAct) -> zonu.Report {
             if opened { a.card.focus = .Row { id: ids[0] } }
         }
         .Duplicate => {
+            if a.moves_as(ids) != .Some(false) { return zonu.Report { said: a.lang.only_projects() } }
+            let closed = zonu.set_of([l.id for l in a.book.lists if l.done_at.is_some()])
+            if closed.len() > 0 {
+                let these = zonu.set_of(ids)
+                if a.book.todos.any({ t => closed.contains(t.list) && these.contains(t.id) }) { return zonu.Report { said: a.lang.reopen_before_copy() } }
+            }
             // The card closes first, so that tags and a date typed into its title are in the copy as well.
             a.set_aside()
             let told = a.duplicate_todos(ids)
@@ -80,9 +128,17 @@ fn App.project_act(mut a: zonu.App, move act: zonu.ProjectAct) -> zonu.Report {
         }
         .Yes { cancel } => return a.answer(cancel)
         .No => a.question = .None
-        .Move { ids: these, projects } => {
+        .Move { ids: some } => {
+            let these = if some.is_empty() { move ids } else { move some }
             if these.is_empty() { return zonu.Report {} }
+            let .Some(projects) = a.moves_as(these) else { return zonu.Report { said: a.lang.only_projects() } }
             a.mover = .Some(Mover { ids: move these, projects, goals: a.goals("", projects) })
+        }
+        .Put { ids: these, to } => {
+            let .Some(projects) = a.moves_as(these) else { return zonu.Report { said: a.lang.only_projects() } }
+            let name = match to { .Inbox => a.lang.inbox(), .Area { .. } if projects => a.lang.no_area(), _ => a.lang.no_project() }
+            a.mover = .Some(Mover { ids: move these, projects, goals: [zonu.Goal { to, name: move name }] })
+            return a.move_to(0)
         }
         .MoveQuery { text } => if a.mover is .Some(m) {
             let goals = a.goals(text, m.projects)
@@ -95,6 +151,12 @@ fn App.project_act(mut a: zonu.App, move act: zonu.ProjectAct) -> zonu.Report {
             a.mover = .Some(move m)
         }
         .MoveTo { at } => return a.move_to(at)
+        .New { area, inside } => a.new_project(area, inside)
+        .Rename { id, page } => a.rename(id, page)
+        .Name { go } => a.end_naming(go)
+        .NameDrop => a.drop_name()
+        .Fold { id, only } => a.fold(id, only)
+        .Write => a.open_project_note()
     }
     zonu.Report {}
 }
@@ -109,7 +171,9 @@ pub fn Book.parent_of(b: zonu.Book, id: u64) -> Option<zonu.Place> {
 priv fn App.show_parent(mut a: zonu.App, id: u64) {
     let .Some(to) = a.book.parent_of(id) else { return }
     a.go(to)
-    a.show_done = a.book.todo_ix(id) is .Some(i) && a.book.todos[i].is_done()
+    a.unfold_to(id)
+    // It can be among what is folded: finished, or in an area for later.
+    a.show_done = !a.sections().any({ s => s.ids.contains(id) })
     a.pick(id, .One)
     a.reveal_row = id
 }
@@ -147,10 +211,15 @@ priv fn App.did_with_projects(mut a: zonu.App, ring: zonu.Ring, move said: str) 
 }
 
 priv fn App.ask_finish(mut a: zonu.App, ids: Vec<u64>, cancel: bool) -> zonu.Report {
+    if a.place is .List { id } && ids.contains(id) && a.has_draft() { return zonu.Report { said: a.lang.finish_draft() } }
     match try a.book.before_finish(ids) {
         .Ok(open) => {
-            a.question = .Some(.Finish { ids: ids.clone(), cancel, open })
-            if open == 0 { a.answer(cancel) } else { zonu.Report {} }
+            if !cancel { a.finish_later.retain { n => !ids.contains(n.id) } }
+            // An empty project can finish from a notification while another question is on screen.
+            let q = zonu.Question.Finish { ids: ids.clone(), cancel, open }
+            if open == 0 { return a.apply_answer(move q, cancel) }
+            a.question = .Some(move q)
+            zonu.Report {}
         }
         .Err(why) => a.refuse(why)
     }
@@ -161,6 +230,10 @@ priv fn finished(cancel: bool, at: i64) -> zonu.State { if cancel { .Canceled { 
 priv fn App.answer(mut a: zonu.App, cancel: bool) -> zonu.Report {
     let was = std.mem.replace(mut a.question, .None)
     let .Some(q) = move was else { return zonu.Report {} }
+    a.apply_answer(move q, cancel)
+}
+
+priv fn App.apply_answer(mut a: zonu.App, move q: zonu.Question, cancel: bool) -> zonu.Report {
     match move q {
         .Finish { ids, cancel: canceled, open } => {
             let n = [l.id for l in a.book.lists if l.is_project() && l.done_at.is_none() && ids.contains(l.id)].len()
@@ -175,7 +248,7 @@ priv fn App.answer(mut a: zonu.App, cancel: bool) -> zonu.Report {
             let name = if a.book.folder_ix(id) is .Some(i) { a.book.folders[i].name.clone() } else { "" }
             // Something was added since the question, so the numbers in it were wrong.
             if (try a.book.before_area_delete(id)) is .Ok(now) && now != count { a.question = .Some(.DeleteArea { id, count: now }); return zonu.Report {} }
-            match try a.book.delete_area(id, a.minute, a.lang) {
+            match try a.book.delete_area(id, a.minute, a.lang, mut a.deletions) {
                 .Ok(n) => {
                     if a.place is .Area { id: here } && here == id || a.place is .List { id: here } && a.book.list_ix(here).is_none() { a.go(.Anytime) }
                     if a.book.todo_ix(a.open).is_none() { a.show(0) }
@@ -217,14 +290,28 @@ priv fn App.move_todos_to(mut a: zonu.App, ids: Vec<u64>, to: zonu.Target, name:
     if n > 0 { a.did_with_projects(.Placed, a.lang.said_moved_to(n, name)) } else { zonu.Report {} }
 }
 
+/// Whether a question would go unseen, behind Quick Add, or take away what is being done.
+fn App.cannot_ask(a: zonu.App) -> bool {
+    a.has_draft() || a.is_typing() || a.name_at.is_some() || a.note.large || a.question.is_some() || !(a.popup is .None) ||
+        a.drag.is_some() || a.carry.is_some() || a.step_drag.is_some() ||
+        a.bar.up.is_some() || a.want_bar
+}
+
 /// What was chosen in the notification of a project. Completing one that still has something open is up to the person, who
 /// sees it for that. None leaves it to what is the same for to-dos.
 fn App.project_notice(mut a: zonu.App, id: u64, act: zonu.NoticeAct) -> Option<zonu.Report> {
-    if a.book.list_ix(id).is_none() || !(act is .Show | .Done) { return .None }
-    let busy = a.has_draft() || !(a.popup is .None) || a.drag.is_some() || a.carry.is_some() || a.step_drag.is_some()
-    if act is .Done && (try a.book.before_finish([id])) is .Ok(0) { return .Some(a.ask_finish([id], false)) }
+    if !(act is .Show | .Done) { return .None }
+    let .Some(i) = a.book.list_ix(id) else { return .None }
+    let busy = a.cannot_ask()
+    let done = act is .Done
+    if done && (try a.book.before_finish([id])) is .Ok(0) { return .Some(a.ask_finish([id], false)) }
+    if done && a.question is .Some(.Finish { ids, cancel: false, .. }) && ids.contains(id) { return .Some(zonu.Report {}) }
     if !busy { a.go(.List { id }) }
+    else if done && a.book.lists[i].alarm_time(a.put_off) is .Some(at) {
+        let notice = zonu.Rung { id, at, created: a.book.lists[i].created ?? 0 }
+        if !a.finish_later.contains(notice) { a.finish_later.push(notice) }
+    }
     a.window = true
     a.want_front = true
-    .Some(zonu.Report {})
+    .Some(if done && !busy { a.project_act(.Finish { ids: [id], cancel: false }) } else { zonu.Report {} })
 }

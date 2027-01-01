@@ -62,8 +62,44 @@ pub fn Book.can_trash(b: zonu.Book, id: u64) -> bool {
     id != INBOX && b.named_list(id) && !b.templates.todos.any({ x => x.todo.list == id })
 }
 
+/// Numbers the deletions. A number tells apart two in the same minute, on this Mac or another, so they start at a random
+/// place each time Zonu starts and count on from there. Taking one and counting on is a single step, and no copy of this
+/// can be made by accident, so none is given out twice.
+pub struct Deletions {
+    /// None if the system had no random number. Then nothing gets one.
+    priv next: Option<u64> = .None
+}
+
+pub fn Deletions.new(start: Option<u64> = .None) -> zonu.Deletions { zonu.Deletions { next: start } }
+
+fn Deletions.take(mut d: zonu.Deletions, trash: zonu.Trash) -> Option<u64> {
+    let n = d.next?
+    // A file opened or imported can already have a number in this session's range.
+    if trash.todos.any({ x => x.deletion == .Some(n) }) || trash.lists.any({ x => x.deletion == .Some(n) }) {
+        let used = Set.new<u64>()
+        for x in trash.todos { if x.deletion is .Some(k) { used.insert(k) } }
+        for x in trash.lists { if x.deletion is .Some(k) { used.insert(k) } }
+        while used.contains(n) { n = n.wrapping_add(1) }
+    }
+    d.next = .Some(n.wrapping_add(1))
+    .Some(n)
+}
+
+/// Redo deletes anew. A later step can change an entry that stayed in the Trash (such as a repeat in a project).
+/// Its saved copy still has the first number, so keep the one it has now.
+pub fn Book.deleted_again(mut b: zonu.Book, before: zonu.Book, mut deletions: zonu.Deletions) {
+    let was = Map.with_capacity<u64, Option<u64>>(before.trash_count())
+    for x in before.trash.todos { was.insert(x.todo.id, x.deletion) }
+    for x in before.trash.lists { was.insert(x.it.list.id, x.deletion) }
+    let added = b.trash.todos.any({ x => !was.contains(x.todo.id) }) || b.trash.lists.any({ x => !was.contains(x.it.list.id) })
+    let n: Option<u64> = if added { deletions.take(before.trash) } else { .None }
+    for x in mut b.trash.todos { x.deletion = was.lookup(x.todo.id) ?? n }
+    for x in mut b.trash.lists { x.deletion = was.lookup(x.it.list.id) ?? n }
+}
+
 /// Moves to-dos and projects into the Trash. What is in one of these projects goes with it, and nothing goes twice.
-pub fn Book.trash_all(mut b: zonu.Book, ids: [u64], minute: i64) -> zonu.Removed {
+/// All of it gets the same number, a new one each time.
+pub fn Book.trash_all(mut b: zonu.Book, ids: [u64], minute: i64, mut deletions: zonu.Deletions) -> zonu.Removed {
     let r = zonu.Removed { label: "" }
     let lists: Vec<u64> = []
     for id in ids { if !lists.contains(id) && b.can_trash(id) { lists.push(id) } }
@@ -72,12 +108,13 @@ pub fn Book.trash_all(mut b: zonu.Book, ids: [u64], minute: i64) -> zonu.Removed
     let going = Set.new<u64>()
     for t in b.todos { if these.contains(t.id) || inside.contains(t.list) { going.insert(t.id) } }
     if going.len() == 0 && lists.is_empty() { return r }
+    let deletion = deletions.take(b.trash)
     let wholes: Vec<zonu.TrashedList> = []
     for id in lists {
         let .Some(at) = b.list_ix(id) else { continue }
         let .Some(l) = zonu.pull(mut b.lists, at) else { continue }
         r.label = l.name.clone()
-        wholes.push(zonu.TrashedList { at: minute, it: zonu.Whole { list: move l, headings: [h.clone() for h in b.headings if h.list == id] } })
+        wholes.push(zonu.TrashedList { at: minute, deletion, it: zonu.Whole { list: move l, headings: [h.clone() for h in b.headings if h.list == id] } })
     }
     b.headings.retain { h => !inside.contains(h.list) }
     let alone: u64 = 0
@@ -86,7 +123,7 @@ pub fn Book.trash_all(mut b: zonu.Book, ids: [u64], minute: i64) -> zonu.Removed
         if wholes.find_index({ w => w.it.list.id == t.list }) is .Some(i) { wholes[i].it.todos.push(move t); continue }
         alone += 1
         r.label = t.title.clone()
-        b.trash.todos.push(zonu.TrashedTodo { at: minute, todo: move t })
+        b.trash.todos.push(zonu.TrashedTodo { at: minute, deletion, todo: move t })
     }
     r.lists = wholes.len()
     if alone + wholes.len() != 1 { r.label = "" }
@@ -158,6 +195,7 @@ priv fn Book.todo_back(mut b: zonu.Book, ix: u64, minute: i64, lang: zonu.Lang, 
     b.freshen(mut t, minute)
     let _ = zonu.pull(mut b.trash.todos, ix)
     b.todos.push(move t)
+    b.leave_archived()
     .In { id: list }
 }
 
