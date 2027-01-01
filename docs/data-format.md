@@ -11,6 +11,7 @@ Quit Zonu (⌘Q) before you put another `zonu.json` in its place. A button in Se
 Copy the attachments separately. Zonu remembers only where they are.
 
 The [link switch and authorization token](url-scheme.md) stay in a separate private file, `.zonu-links`, outside book backups.
+So does the [switch and token for assistants](assistant.md), `.zonu-assistant`. While that is on and Zonu is open, `.zonu-assistant.sock` lies beside it.
 None of these files is encrypted.
 
 The newest version of Zonu run here stands in `version`, so that an update can be mentioned once. It can be deleted.
