@@ -14,6 +14,11 @@ Zonu was called Ding until 0.1.0. What that version had is in
 ### Added
 
 - Plan to-dos in Today, Upcoming, Anytime or Someday, and use ⌘1 to ⌘6 to jump from Inbox through Logbook.
+- Upcoming shows each of the next seven days, then weeks, then months. Someday to-dos have a dashed box, and those of
+  your projects stand together at the end of Someday, where you can fold them away.
+- What you planned for later folds up at the end of a list. Click “Show later items” or press ⇧⌘E to see it.
+- See only the next steps of each project in Anytime: View → Next Action Steps.
+- Today can be one list in an order of your own, or grouped by project and area. Choose in Settings → General.
 - ⌘D duplicates the selected to-dos right below the originals. A copy starts open, without the repeat.
 - ⌘L shows the selected to-do in its project or area.
 - Just start typing to go somewhere: Quick Search opens over the page and finds lists, areas, headings, tags and to-dos by
@@ -69,6 +74,10 @@ Zonu was called Ding until 0.1.0. What that version had is in
   tags for everything you selected. Rows show the tags of a to-do. What’s in a tagged list or folder is found by that tag, too.
 - Type `#home` in a title and it becomes the tag “home” when you’re done, no longer part of the title. Older titles stay as
   they are until you edit them. Searching for `#home` finds both, and works together with words and commands such as `/today`.
+- A to-do opens in its place in the list, with all that belongs to it. What it doesn’t have yet waits as a small button at its foot.
+- ⌘N opens a new to-do right in the list, and Space puts one under those you selected. Or drag Add from the toolbar to where the
+  to-do belongs, between two others or onto a list in the sidebar.
+- Find words in the note and the subtasks of the open to-do with ⇧⌘F, and replace them with ⌥⇧⌘F. ⌘G goes to the next match.
 - Over the to-dos of a page stand the tags they have. Click one to see only what has it, ⌘-click for several, or No Tag for
   the rest. ⌃Escape shows everything again.
 - The results for a tag also name the projects that have it, even with nothing to do in them. Quick Search finds a tag that

@@ -82,10 +82,20 @@ Zonu has two dates where Wunderlist had one. When (⌘S, `view/date_picker.blood
 with a sun, a moon, a calendar or a leaf. The deadline (⇧⌘D) has a flag and the days left, red from the day itself on. So the
 add bar has a calendar for the start and a flag for the deadline and the repeat. Both pickers read typed dates.
 
+What is planned for later stands apart. Upcoming has the next seven days, then weeks up to the one four weeks from now, then
+months (`core/upcoming.blood`). In a list or area it is behind “Show later items”, and in Someday what belongs to active
+projects is behind a line of its own (`core/anytime.blood`, `view/folds.blood`). Only the page folds: counts, scripts and
+search see everything. Today by project is a setting; as one list it has an order of its own (`core/today.blood`).
+
 An open to-do has no panel either. It opens as a card in its list (`view/card.blood`), its neighbours stay around it, and the page
 scrolls no further than it has to. Return or a double-click opens it with the caret in the title; Escape, ⌘Return, a click beside it or
-the arrow keys close it and keep what was written. What it doesn't have yet waits as a small button at its foot. In the Trash it opens
-to be read only (`view/preview.blood`).
+the arrow keys close it and keep what was written. What it doesn't have yet waits as a small button at its foot. In the Trash a
+sheet shows it to be read (`view/trash.blood`).
+
+A new to-do starts as such a card, too: ⌘N where the add bar would put it, Space under the picked rows, and the Add button of the
+toolbar wherever it is dragged, in the list or onto the sidebar (`view/adding.blood`). Nothing is saved before there is something in
+it. In Classic ⌘N goes to the add bar, as in Wunderlist, and Space opens the row. ⇧⌘F finds in the note and the subtasks of the open
+to-do, ⌥⇧⌘F replaces there (`view/find_bar.blood`).
 
 The window goes down to 360 × 420 points (`core/window_state.blood`). Below 560 the sidebar steps aside by itself and comes back
 above that; asking for it widens the window. Its edge can be dragged, two fingers sideways hide and show it, and the toolbar

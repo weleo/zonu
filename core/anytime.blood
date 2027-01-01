@@ -1,0 +1,167 @@
+/// How Anytime, Someday, a project and an area are put together: groups in the order of the sidebar, and what is
+/// folded away in them. Only the page folds. Counts and membership (core/places.blood) know nothing of it.
+namespace zonu
+
+/// A line that opens or closes something on the page. It stands where a title would, above its section.
+@derive(Copy, Eq, Show)
+pub enum Fold {
+    /// What waits in this project or area.
+    Later { n: u64, open: bool }
+    /// What waits in projects that are under way, at the end of Someday.
+    Someday { n: u64, open: bool }
+    /// The other to-dos of a project in Anytime. Opening it ends the line.
+    Steps { list: u64, n: u64 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum FoldAct {
+    /// Shows what waits in this project or area, or folds it away. It is folded again on the next visit.
+    Later
+    /// The same in Someday, which remembers it.
+    Someday
+    /// Shows all of this project in Anytime, for this visit.
+    Steps { list: u64 }
+    /// How many to-dos of a project Anytime shows, or 0 for all.
+    NextSteps { n: u64 }
+    /// Today by project and area, or as one list.
+    GroupToday
+}
+
+pub fn App.fold_act(mut a: zonu.App, act: zonu.FoldAct) {
+    a.popup = .None
+    match act {
+        .Later => { if a.can_fold_later() { a.show_later = !a.show_later }; return }
+        .Steps { list } => {
+            if a.all_steps.contains(list) { return }
+            let before = zonu.set_of(a.visible())
+            a.all_steps.push(list)
+            // The line is gone, so the keyboard goes on at the first row it made way for.
+            if !a.focused_row.is_none() { a.reveal_row = a.visible().find({ id => !before.contains(id) }) ?? 0 }
+            return
+        }
+        .Someday => a.book.prefs.someday_shut = !a.book.prefs.someday_shut
+        .NextSteps { n } => {
+            a.book.prefs.next_steps = n
+            a.all_steps = []
+        }
+        .GroupToday => a.book.prefs.group_today = !a.book.prefs.group_today
+    }
+    a.dirty = true
+}
+
+pub fn App.can_fold_later(a: zonu.App) -> bool { a.query.is_empty() && a.place is .List { .. } | .Area { .. } }
+
+/// Waits for a day to come, or for somebody to take it up. The number puts the soonest first and Someday last.
+fn Todo.waits(t: zonu.Todo, today: i64) -> Option<i64> {
+    match t.when {
+        .Some(.Day { day, .. }) if day > today => .Some(day)
+        .Some(.Someday) => .Some(std.i64.MAX)
+        _ => .None
+    }
+}
+
+/// Opens the fold this to-do is behind, on a page that has just been gone to.
+fn App.unfold_to(mut a: zonu.App, id: u64) {
+    if a.book.todo_ix(id) is .Some(i) && a.can_fold_later() && a.book.todos[i].waits(a.today).is_some() { a.show_later = true }
+}
+
+/// The whole page, for a reader who can't open anything.
+fn App.unfolded(move a: zonu.App) -> zonu.App {
+    a.show_later = true
+    a.book.prefs.someday_shut = false
+    a.book.prefs.next_steps = 0
+    a
+}
+
+/// Whether it belongs on this page but is folded away, so that there is no row of it to pick or copy.
+@inline
+fn App.is_folded(a: zonu.App, t: zonu.Todo, home: zonu.List) -> bool {
+    match a.place {
+        .List { .. } | .Area { .. } => !a.show_later && t.waits(a.today).is_some()
+        .Someday => a.book.prefs.someday_shut && home.loose.is_none()
+        _ => false
+    }
+}
+
+/// The to-dos of the page by list, each with the place of that list in `Book.lists`. None is empty.
+fn App.groups(a: zonu.App, shelf: zonu.Shelf) -> Vec<(u64, Vec<u64>)> {
+    a.collect_groups(shelf, mut zonu.Later {})
+}
+
+fn App.collect_groups(a: zonu.App, shelf: zonu.Shelf, mut later: zonu.Later) -> Vec<(u64, Vec<u64>)> {
+    let spots = a.book.list_spots()
+    let groups = Vec.filled<Vec<u64>>(a.book.lists.len(), [])
+    // Before anything is folded, so that a fold counts only what the filter lets through.
+    let sieve = a.sieve()
+    let filtered = !a.filter.is_off()
+    let whole = [later.most == 0 || l.loose.is_some() || a.all_steps.contains(l.id) for l in a.book.lists]
+    later.open = Vec.filled<u64>(a.book.lists.len(), 0)
+    for t in a.book.todos {
+        let i = spots.at(t.list)
+        if i >= groups.len() { continue }
+        if !a.place.includes(t, a.book.lists[i], a.today, a.keeps(shelf, t)) || filtered && !sieve.lets(t) { continue }
+        if a.place is .Area { .. } && later.take(t, a.today, a.show_later) { continue }
+        // What is finished and waits for the Logbook takes no place away from what is still to do.
+        if !whole[i] && !t.is_done() {
+            later.open[i] += 1
+            if later.open[i] > later.most { continue }
+        }
+        groups[i].push(t.id)
+    }
+    [(i, std.mem.take(mut groups[i])) for i in a.book.in_order([k for k in 0..groups.len() if !groups[k].is_empty()])]
+}
+
+fn App.group(a: zonu.App, i: u64, ids: [u64]) -> zonu.Section {
+    zonu.Section { title: a.book.list_name(a.book.lists[i].id), ids: ids.to_vec(), to: a.book.page_of(i) }
+}
+
+fn App.anytime(a: zonu.App, shelf: zonu.Shelf) -> Vec<zonu.Section> {
+    let out: Vec<zonu.Section> = []
+    let later = zonu.Later { most: a.book.prefs.next_steps }
+    for (i, ids) in a.collect_groups(shelf, mut later) {
+        out.push(a.group(i, ids))
+        if later.open[i] > later.most {
+            out.push(zonu.Section { title: "", ids: [], fold: .Some(.Steps { list: a.book.lists[i].id, n: later.open[i] - later.most }) })
+        }
+    }
+    out
+}
+
+fn App.someday(a: zonu.App, shelf: zonu.Shelf) -> Vec<zonu.Section> {
+    let out: Vec<zonu.Section> = []
+    let folded: Vec<zonu.Section> = []
+    let n: u64 = 0
+    for (i, ids) in a.groups(shelf) {
+        if a.book.lists[i].loose.is_some() { out.push(a.group(i, ids)); continue }
+        n += ids.len()
+        folded.push(a.group(i, ids))
+    }
+    if n == 0 { return out }
+    let open = !a.book.prefs.someday_shut
+    out.push(zonu.Section { title: "", ids: [], fold: .Some(.Someday { n, open }) })
+    if open { out.append_move(move folded) }
+    out
+}
+
+/// What is folded away is counted during the membership pass. A closed fold needs neither IDs nor a sort.
+struct Later {
+    n: u64 = 0
+    rows: Vec<(i64, u64)> = []
+    /// How many open to-dos a project shows, or 0 for all, and how many each list has when that limits it.
+    most: u64 = 0
+    open: Vec<u64> = []
+}
+
+fn Later.take(mut later: zonu.Later, t: zonu.Todo, today: i64, open: bool) -> bool {
+    let .Some(day) = t.waits(today) else { return false }
+    later.n += 1
+    if open { later.rows.push((day, t.id)) }
+    true
+}
+
+fn Later.append(mut later: zonu.Later, mut sections: Vec<zonu.Section>, open: bool) {
+    if later.n == 0 { return }
+    if open { zonu.upcoming.sort(mut later.rows) }
+    let ids = [r.1 for r in later.rows]
+    sections.push(zonu.Section { title: "", ids: move ids, fold: .Some(.Later { n: later.n, open }) })
+}
