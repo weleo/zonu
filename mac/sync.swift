@@ -239,9 +239,13 @@ private final class Listener: Safe, @unchecked Sendable {
     }
 }
 
+/// Made anew at every launch. With it the next stream takes over the place of one the server still believes in.
+private let listenerName = UUID().uuidString.replacing("-", with: "").lowercased()
+
 @c(sync_listen) public func listen(_ address: UnsafePointer<UInt8>, _ u: Int, _ bearer: UnsafePointer<UInt8>, _ b: Int) -> UInt32 {
     guard var r = request("GET", string(address, u), string(bearer, b)) else { return 0 }
     r.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+    r.setValue(listenerName, forHTTPHeaderField: "Zonu-Listener")
     let new = Listener(), task = session.dataTask(with: r)
     task.delegate = new
     new.task = task

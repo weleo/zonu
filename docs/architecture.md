@@ -74,7 +74,8 @@ opens with a caret. No extra full-window view is needed.
 
 Blood 0.0.26 normally builds a semantic tree on the first frame. `turn.blood` follows `ui.app.Runner.next` so it can
 defer that step **before** the first draw and publish a finished frame **before** waiting for input. Compare it with
-the runner when updating Blood. Each window gets a non-drawing NSAccessibilityElement. A request for its children,
+the runner when updating Blood. Also [check how `mac/rest.m` extends the wait](speed.md#waking-up-at-rest) with several windows open.
+Each window gets a non-drawing NSAccessibilityElement. A request for its children,
 a hit test or a focus query wakes the loop. From then on, `access.blood` publishes snapshots for requested windows,
 waiting for slides to settle while still following scrolling. `view/access.blood` keeps controls,
 their states and useful groups, including only the active sheet when one is open. Long lists keep the nearby rows
@@ -142,6 +143,9 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 
 - Taking back and bringing back change only what the step changed. Settings, open folders, reminders that went off and the marks of what came into
   Today by itself stay as they are by now. Saying yes to such a mark is a step.
+- The step also dates what it changed (`changed`, `core/modified.blood`), so undo and redo bring back the date with the rest. Sorting, going to
+  the Trash and coming back, Log Completed and what Zonu does by itself are no edits. A link, a script or an assistant dates its book before it is
+  saved.
 - Log Completed is a step, by hand or by a script. What the clock or the setting sends to the Logbook is none, and undo doesn't bring it back.
   The repeat that completing makes belongs to the completing.
 - Saving the Repeat dialog, pausing, resuming, stopping, deleting a template and putting it back is one step each, with the copies that come or go

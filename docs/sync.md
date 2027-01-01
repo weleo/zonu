@@ -1243,6 +1243,20 @@ Before reserving a place, the Function registers a promise with [Vercel's
 disconnects during setup, that promise waits for the release attempt. Redis checks both places together on its own clock.
 A failed renewal closes the stream. A late renewal cannot bring a released or expired place back.
 
+Vercel doesn't always report a disconnect. In a trial on 1 January 2027, 18 of 67 devices that left before the answer kept their place,
+and the Function went on renewing it for nobody. Eight of those lock a book out until the streams end after 780 seconds.
+So a device sends `Zonu-Listener`, 32 random hex digits made at every launch and never saved. When it opens another stream, Redis marks
+the old one and tells it to end in the same step. A marked stream can't renew, and both limits still count it until it has closed. So there
+are never more than eight open streams in a book and 32 at an address, however often a device comes back.
+
+- If there is no room before the old stream has ended, the new one waits up to 1.55 seconds for it, then gets 429. It stops waiting when the
+  device leaves, and gives way to any later attempt under the same name. A ninth device is refused at once.
+- If the message to end gets lost, the old stream ends at its next renewal and counts until then.
+- A stream that was displaced before it could hear messages finds out right after it subscribes.
+- If Redis doesn't answer a renewal, the stream ends before its place expires.
+
+The server learns only that two streams came from the same launch.
+
 This worked across simulated instances. Confirm it with Upstash before launch as the [command
 page](https://upstash.com/docs/redis/commands/pub-sub/subscribe) and the REST page disagree. A failed publish does not
 change the result of a committed write. A failed limit check stops the request with 503.
@@ -1651,8 +1665,8 @@ after each of those.
   smallest size, a quarter unit, is $19.08 for 720 hours. For 1,000 users we allow up to half a unit. At 10 users, asleep for eight hours
   a night, it would be about $13. The history for restoring is left out, a matter of cents.
 - **[Upstash](https://upstash.com/docs/redis/overall/billing)**, pay-as-you-go at $0.20 per 100,000 commands. Each ordinary
-  request costs 5 commands including the calls inside the Lua script. Add 1 per push, 13 to acquire and release each stream
-  and 8 per renewal (25 renewals in 780 seconds). That gives about 320,000 commands per user per month before retries,
+  request costs 5 commands including the calls inside the Lua script. Add 1 per push, 23 to acquire, check and release each stream
+  and 8 per renewal (25 renewals in 780 seconds). That gives about 335,000 commands per user per month before retries,
   subscriptions, pings, extra deliveries and new books. At about 16 users the $10 fixed plan becomes cheaper. Check its
   bandwidth limit, the CPU cost of renewals and actual billing before launch.
 
@@ -1748,6 +1762,12 @@ On local Postgres 18.4 the median commit of 215,092 changes fell from 1,436 ms t
 schema. Filling the book in batches of 256 took 3.57 seconds instead of 2.98. These are direct database timings.
 The HTTP script took 100 ms for the commit and 1 ms for the retry over loopback with local Postgres and Redis.
 Repeat it on the intended Neon size to measure the hosted path.
+
+### Try the Redis scripts on Upstash
+
+`node sync/bench/redis.mjs --scratch` runs the scripts for limits and places and the messages on a real store and on the local double, side by
+side, and compares the answers. Give it the scratch store's `UPSTASH_REDIS_REST_URL` (an HTTPS origin under `upstash.io`) and
+`UPSTASH_REDIS_REST_TOKEN`. Both agreed on 1 January 2027.
 
 ### Restore with the service stopped
 
