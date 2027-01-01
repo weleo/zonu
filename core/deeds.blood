@@ -63,6 +63,13 @@ pub enum What {
     MoveProject
     /// With what is in it, unlike the removal of a folder.
     DeleteArea
+    /// Alone, or with the to-dos that go under it.
+    NewHeading
+    RenameHeading
+    /// To another place, also in another project.
+    MoveHeading
+    ArchiveHeading
+    DeleteHeading
     /// Everything that came with the chosen files.
     Import
     EditFolder
@@ -84,6 +91,8 @@ pub enum What {
     Link
     /// A command of AppleScript, with everything it did.
     Script
+    /// A request of an assistant. Log Completed can become obsolete when the clock or a setting logs the same things.
+    Assistant { log: bool = false }
     /// Something that was taken for looking around but changed the book. It can be taken back all the same.
     Other
 }
@@ -230,6 +239,11 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             }
         }
 
+        .Hand { act } => match act {
+            // Nothing in it that Zonu can add is no step, as the book stays the same.
+            .Bring { .. } => .Do { what: .Add }
+        }
+
         .Exchange { act } => match act {
             .Take { .. } => .Do { what: .Import }
             .Import | .Export => .Look
@@ -256,6 +270,13 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .When { .. } => .Own
             .Empty => .Final
             .Look { .. } | .AskEmpty | .Project { .. } => .Look
+        }
+
+        // Calendars and Reminders. What is chosen there is a setting. Importing waits for its turn in the main loop, where the
+        // book is saved first, and ends the history there: `App.take_in`.
+        .Outside { act } => match act {
+            .Events { .. } | .Calendar { .. } | .List { .. } => .Own
+            .Fold { .. } | .Lists | .Allow { .. } | .Privacy { .. } | .Show { .. } | .Take { .. } | .TakeAll | .Library => .Look
         }
 
         .Tag { act } => match act {
@@ -289,14 +310,41 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .Parent | .AskDelete { .. } | .No | .Move { .. } | .MoveQuery { .. } | .MoveWalk { .. } => .Look
         }
 
+        // How much of a page is shown. Some of it is a setting.
+        .Fold { act } => match act {
+            .Later | .Steps { .. } => .Look
+            .Someday | .NextSteps { .. } | .GroupToday => .Own
+        }
+
+        .Heading { act } => match act {
+            // The title is no part of the book before it is kept.
+            .New { .. } | .Rename { .. } | .Type { .. } | .Leave | .No => .Look
+            .Keep | .Enter => .Do { what: if a.heading_draft is .Some(d) && d.id != 0 { .RenameHeading } else { .NewHeading } }
+            .Nudge { .. } | .Place { .. } | .Over { .. } | .Move { .. } => .Do { what: .MoveHeading }
+            .Under { .. } => .Do { what: .Order }
+            .Duplicate { .. } => .Do { what: .Duplicate }
+            .Convert { .. } => .Do { what: .ToProject }
+            // With something open under it these only ask, and `.Yes` does it.
+            .Archive { .. } => .Do { what: .ArchiveHeading }
+            .Delete { .. } | .DeleteAll { .. } => .Do { what: .DeleteHeading }
+            .Yes { .. } => .Do { what: if a.heading_ask is .Some(q) && !q.delete { .ArchiveHeading } else { .DeleteHeading } }
+        }
+
         .Past { .. } => .Past
+
+        // Whether the sidebar shows is a setting. Going back closes the open to-do, and what was typed there stays a step.
+        .Frame { act } => match act {
+            .Edge { .. } => .Own
+            .Swipe { from, right } => if from is .Edge && right && !a.side_gone() { .Look } else { .Own }
+            .Toolbar { .. } | .Preserve | .EdgeBack | .EdgeReset | .Sideways { .. } => .Look
+        }
 
         .Keys { .. } | .MenuKey { .. } | .Go { .. } | .Search { .. } | .Travel { .. } | .FocusAdd | .Blur
         | .Focus { .. } | .Cycle { .. } | .Escape | .Draft { .. } | .DraftStar | .DraftPlain | .Plan { .. } | .PlanRepeat { .. } | .PlanCancel
         | .AddFocus { .. } | .DraftTag { .. } | .TagWalk { .. } | .Pick { .. } | .PickAll | .PickNone | .ClickBeside | .Still | .Open { .. }
         | .Walk { .. } | .RowStep { .. } | .Extend { .. } | .Close | .Settle { .. } | .SettleAll { .. } | .Risen { .. } | .ToastGone { .. }
         | .Trouble { .. } | .ShowDone | .DetailScroll { .. } | .Month { .. } | .ClockTidy | .StepDraft { .. } | .StepNext { .. } | .StepMove { .. }
-        | .Copy | .Paste | .Print | .Mail | .Share | .News { .. } | .Popup { .. } | .CopyLink | .Links { .. } | .Sync { .. }
+        | .Copy | .Paste | .Print | .Mail | .Share | .News { .. } | .Popup { .. } | .CopyLink | .Links { .. } | .Assistant { .. } | .Sync { .. }
         | .Settings { .. } | .Updates { .. } | .Tab { .. } | .Visit { .. } | .NewList | .EditList { .. } | .Naming { .. } | .ListFolder { .. }
         | .ListNewFolder { .. } | .EditFolder { .. } | .Carry { .. } | .CarryFrom { .. } | .CarryCancel | .Creep | .DragMove { .. }
         | .DragOver { .. } | .Drop { .. } | .DragCancel | .Window { .. } => .Look
@@ -483,6 +531,7 @@ priv fn App.drop_offer(mut a: zonu.App, seq: u64) { if a.toast is .Some(t) && t.
 pub fn App.take_over(mut a: zonu.App, move next: zonu.Book, what: zonu.What) {
     a.begin_deed(.Do { what })
     a.book = move next
+    a.page = .None
     a.trim_snoozes()
     if a.past.see(a.book, a.put_off, what, a.here()) { a.drop_offer(a.seq) }
     a.settle_fields()
@@ -493,7 +542,7 @@ pub fn App.take_over(mut a: zonu.App, move next: zonu.Book, what: zonu.What) {
 
 /// Not in the middle of something else, a word that is being composed among it.
 priv fn App.is_still(a: zonu.App) -> bool {
-    a.popup is .None && a.question.is_none() && a.mover.is_none() && a.drag.is_none() && a.carry.is_none() && a.step_drag.is_none() && a.title.marked.is_empty() && a.note.mark.is_empty() && a.half.is_none()
+    a.popup is .None && a.question.is_none() && a.mover.is_none() && a.heading_ask.is_none() && a.heading_draft.is_none() && a.drag.is_none() && a.carry.is_none() && a.step_drag.is_none() && a.title.marked.is_empty() && a.note.mark.is_empty() && a.half.is_none()
 }
 
 pub fn App.can_undo(a: zonu.App) -> bool { a.is_still() && a.past.can_undo() }
