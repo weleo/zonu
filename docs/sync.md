@@ -1772,6 +1772,19 @@ schema. Filling the book in batches of 256 took 3.57 seconds instead of 2.98. Th
 The HTTP script took 100 ms for the commit and 1 ms for the retry over loopback with local Postgres and Redis.
 Repeat it on the intended Neon size to measure the hosted path.
 
+### Check a deployed server
+
+`sync/bench/live.mjs` tries what the local doubles can't answer, on the same scratch host. Each check is a command of its own, and all
+but `edits` can run side by side:
+
+    node sync/bench/live.mjs --scratch https://SCRATCH-SYNC-HOST slots      # reconnects, a ninth listener, leaving early
+    node sync/bench/live.mjs --scratch https://SCRATCH-SYNC-HOST hold       # one stream through six renewals, 200 seconds
+    node sync/bench/live.mjs --scratch https://SCRATCH-SYNC-HOST edits      # 50 edits from one device to another
+    node sync/bench/live.mjs --scratch https://SCRATCH-SYNC-HOST refusals   # unsigned and badly signed requests, and headers
+
+From one Mac over the Atlantic to Frankfurt on 1 January 2027 an edit was on the other device after 390 ms (median) and 699 ms (p95). Committing
+a full snapshot took 344 ms, its retry 165 ms.
+
 ### Restore with the service stopped
 
 1. Stop requests, drain writes and end all streams. Export all hashes in `zonu.retired` from the latest primary
