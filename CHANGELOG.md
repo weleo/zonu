@@ -15,6 +15,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
 
 - A click just above an open to-do closes it again. Only the words of a page’s title open Go To, not the empty space beside
   them.
+- What you type in the note of a project is one step to undo as soon as you close the note.
 
 ## [0.4.0] - 2027-01-01
 
