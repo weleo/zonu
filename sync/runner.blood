@@ -17,19 +17,19 @@ pub struct Lanes {
     pub jobs: view std.sync.Channel<Job>
     pub done: view std.sync.Channel<Done>
     pub starts: view std.sync.Channel<Begin>
-    /// Once for each of `starts`, when nothing of it runs any more.
-    pub ends: view std.sync.Channel<bool>
-    pub inbox: view std.sync.Channel<Note>
-    pub news: view std.sync.Channel<News>
+    /// The number of each worker of `starts`, when nothing of it runs any more.
+    pub ends: view std.sync.Channel<u64>
+    pub inbox: view std.sync.Channel<ToWorker>
+    pub news: view std.sync.Channel<FromWorker>
 }
 
 /// The channels themselves, as a thread can only borrow them like this.
-pub fn pipes() -> (std.sync.Channel<Job>, std.sync.Channel<Done>, std.sync.Channel<Begin>, std.sync.Channel<bool>, std.sync.Channel<Note>, std.sync.Channel<News>) {
-    (std.sync.Channel.unbounded<Job>(), std.sync.Channel.unbounded<Done>(), std.sync.Channel.unbounded<Begin>(), std.sync.Channel.unbounded<bool>()
-        std.sync.Channel.unbounded<Note>(), std.sync.Channel.unbounded<News>())
+pub fn pipes() -> (std.sync.Channel<Job>, std.sync.Channel<Done>, std.sync.Channel<Begin>, std.sync.Channel<u64>, std.sync.Channel<ToWorker>, std.sync.Channel<FromWorker>) {
+    (std.sync.Channel.unbounded<Job>(), std.sync.Channel.unbounded<Done>(), std.sync.Channel.unbounded<Begin>(), std.sync.Channel.unbounded<u64>()
+        std.sync.Channel.unbounded<ToWorker>(), std.sync.Channel.unbounded<FromWorker>())
 }
 
-pub fn lanes(p: (std.sync.Channel<Job>, std.sync.Channel<Done>, std.sync.Channel<Begin>, std.sync.Channel<bool>, std.sync.Channel<Note>, std.sync.Channel<News>)) -> Lanes from { p } { Lanes { jobs: p.0, done: p.1, starts: p.2, ends: p.3, inbox: p.4, news: p.5 } }
+pub fn lanes(p: (std.sync.Channel<Job>, std.sync.Channel<Done>, std.sync.Channel<Begin>, std.sync.Channel<u64>, std.sync.Channel<ToWorker>, std.sync.Channel<FromWorker>)) -> Lanes from { p } { Lanes { jobs: p.0, done: p.1, starts: p.2, ends: p.3, inbox: p.4, news: p.5 } }
 
 /// Both threads end after what they are at. A worker that still runs saves and leaves.
 pub fn Lanes.close(l: Lanes) {
@@ -38,7 +38,7 @@ pub fn Lanes.close(l: Lanes) {
     l.inbox.close()
 }
 
-pub fn release(move p: (std.sync.Channel<Job>, std.sync.Channel<Done>, std.sync.Channel<Begin>, std.sync.Channel<bool>, std.sync.Channel<Note>, std.sync.Channel<News>)) {
+pub fn release(move p: (std.sync.Channel<Job>, std.sync.Channel<Done>, std.sync.Channel<Begin>, std.sync.Channel<u64>, std.sync.Channel<ToWorker>, std.sync.Channel<FromWorker>)) {
     let (jobs, done, starts, ends, inbox, news) = move p
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move done)
@@ -50,6 +50,8 @@ pub fn release(move p: (std.sync.Channel<Job>, std.sync.Channel<Done>, std.sync.
 
 /// The worker starts with this.
 pub struct Begin {
+    /// Counts the workers, see `ToWorker`.
+    pub run: u64
     pub secret: [u8; 16]
     pub book: zonu.Book
     pub minute: i64
@@ -60,24 +62,22 @@ pub struct Begin {
 
 /// Runs one worker after the other, until `starts` is closed. `dir` has the to-dos. `closed` are the
 /// folders that a nightly must not write in, and otherwise none.
-pub fn work(dir: str, closed: [str], starts: std.sync.Channel<Begin>, ends: std.sync.Channel<bool>, inbox: std.sync.Channel<Note>, news: std.sync.Channel<News>)
+pub fn work(dir: str, closed: [str], starts: std.sync.Channel<Begin>, ends: std.sync.Channel<u64>, inbox: std.sync.Channel<ToWorker>, news: std.sync.Channel<FromWorker>)
     needs { Vault, Line, Ear, Bell, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
 {
     while (try starts.recv()) is .Ok(begin) {
         serve(dir, closed, begin, inbox, news)
-        // What came too late for this one isn't for the next.
-        while inbox.try_recv() is .Ok(_) {}
-        let _ = ends.send(true)
+        let _ = ends.send(begin.run)
         Bell.ring()
     }
 }
 
 /// One worker, until it is told to leave. If the cryptography doesn't work it ends at once, and the window sees that in `ends`.
-fn serve(dir: str, closed: [str], begin: Begin, inbox: std.sync.Channel<Note>, news: std.sync.Channel<News>)
+fn serve(dir: str, closed: [str], begin: Begin, inbox: std.sync.Channel<ToWorker>, news: std.sync.Channel<FromWorker>)
     needs { Vault, Line, Ear, Bell, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
 {
     provide { Folder(dir, begin.minute) } { provide { Apart(dir, closed.to_vec(), begin.seal ?? [], begin.seal is .Some(_)) } {
-        run(begin.secret, begin.book, inbox, news) catch { NoVault { .. } => return }
+        run(begin.secret, begin.book, inbox, news, begin.run) catch { NoVault { .. } => return }
     } }
 }
 
@@ -146,6 +146,8 @@ pub struct Runner {
     /// The number in use.
     priv secret: Option<[u8; 16]> = .None
     priv runs: bool = false
+    /// Counts the workers that were started, and is the number of the last one.
+    run: u64 = 0
     /// It stands still and goes on later, with `by_order` once an order of the page is done.
     priv paused: bool = false
     priv by_order: bool = false
@@ -209,15 +211,15 @@ fn local_s() -> i64 needs { std.sys.Clock } {
     wall / 1_000_000_000 + (std.sys.Clock.zone_offset(std.time.Timestamp { ns: wall }) ?? 0)
 }
 
-/// Once in every turn of the main loop, before Zonu would save by itself. First the worker gets what was edited, then comes what it
-/// has to say, and last what somebody did on the page. Edits have to go first, see `Ours.took`. No turn may be left out, or an edit
+/// Once in every turn of the main loop, before Zonu would save by itself. A worker that is gone gets nothing any more, and the window saves
+/// again. Otherwise it first gets what was edited, then comes what it has to say, and last what somebody did on the page. Edits have to go first, see `Ours.took`. No turn may be left out, or an edit
 /// stays behind.
 pub fn Runner.turn(mut r: Runner, mut a: zonu.App, lanes: Lanes, source: zonu.store.Source) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault } {
     if !r.live { return }
+    while lanes.ends.try_recv() is .Ok(run) { if run == r.run { r.broke_off(mut a, lanes) } }
     r.pass_on(mut a, lanes)
     r.wake(lanes)
     r.hear(mut a, lanes)
-    if lanes.ends.try_recv() is .Ok(_) { r.broke_off(mut a, lanes) }
     r.show(mut a, lanes, false)
     while lanes.done.try_recv() is .Ok(done) { r.finish(mut a, lanes, done) }
     while r.carry_out(mut a, lanes, source) {}
@@ -240,18 +242,24 @@ priv fn Runner.pass_on(mut r: Runner, mut a: zonu.App, lanes: Lanes) {
 priv fn Runner.wake(mut r: Runner, lanes: Lanes) needs { std.sys.Clock } {
     let now = (std.time.wall_ns() / 1_000_000).to_u64()
     let was = std.mem.replace(mut r.wall_ms, now)
-    if r.runs && was != 0 && now > was + 45_000 { let _ = lanes.inbox.send(.Woke) }
+    if r.runs && was != 0 && now > was + 45_000 { r.post(lanes, .Woke) }
 }
 
 /// Somebody came back to Zonu. If the server couldn't be reached so far, it may be there now.
 pub fn Runner.came_back(r: Runner, lanes: Lanes) {
-    if r.runs && r.problem.step is .Later { status, wait_s: 0 } && is_passing(status) { let _ = lanes.inbox.send(.Woke) }
+    if r.runs && r.problem.step is .Later { status, wait_s: 0 } && is_passing(status) { r.post(lanes, .Woke) }
 }
 
 priv fn Runner.hear(mut r: Runner, mut a: zonu.App, lanes: Lanes) needs { std.sys.Clock } {
     for one in move std.mem.take(mut a.worker.early) { r.learn(mut a, move one) }
-    while lanes.news.try_recv() is .Ok(one) { r.learn(mut a, move one) }
+    while lanes.news.try_recv() is .Ok(one) {
+        let FromWorker { run, news } = move one
+        if r.runs && run == r.run { r.learn(mut a, move news) }
+    }
 }
+
+/// For the worker that runs, and no other.
+priv fn Runner.post(r: Runner, lanes: Lanes, move note: Note) { let _ = lanes.inbox.send(ToWorker { run: r.run, note: move note }) }
 
 priv fn Runner.learn(mut r: Runner, mut a: zonu.App, move one: News) needs { std.sys.Clock } {
     match move one {
@@ -302,8 +310,9 @@ priv fn Runner.begin(mut r: Runner, mut a: zonu.App, lanes: Lanes, turn: u64) {
     r.problem = Problem { step: .On }
     r.turn = turn
     r.runs = true
-    a.worker = Window { owns: true }
-    let _ = lanes.starts.send(Begin { secret, book: a.book.clone(), minute: a.minute, seal: std.mem.replace(mut r.seal, .None) })
+    r.run += 1
+    a.worker = Window { owns: true, ours: Ours { run: r.run } }
+    let _ = lanes.starts.send(Begin { run: r.run, secret, book: a.book.clone(), minute: a.minute, seal: std.mem.replace(mut r.seal, .None) })
     // Not all that somebody does is for the others, so what isn't saved yet has to be said.
     r.pass_on(mut a, lanes)
 }
@@ -313,8 +322,8 @@ priv fn Runner.begin(mut r: Runner, mut a: zonu.App, lanes: Lanes, turn: u64) {
 pub fn Runner.stop(mut r: Runner, mut a: zonu.App, lanes: Lanes) needs { std.sys.Clock } {
     if !r.runs { return }
     r.pass_on(mut a, lanes)
-    let _ = lanes.inbox.send(.Leave)
-    let _ = lanes.ends.recv() ?? false
+    r.post(lanes, .Leave)
+    while (try lanes.ends.recv()) is .Ok(run) { if run == r.run { break } }
     r.over(mut a, lanes)
     // The file has this book already.
     r.show(mut a, lanes, true)
@@ -358,6 +367,8 @@ priv fn Runner.go_on(mut r: Runner, mut a: zonu.App, lanes: Lanes) {
 priv fn Runner.broke_off(mut r: Runner, mut a: zonu.App, lanes: Lanes) needs { std.sys.Fs, std.sys.Clock } {
     if !r.runs { return }
     r.over(mut a, lanes)
+    // As in `stop`. Later it would be the book of a worker that is gone.
+    r.show(mut a, lanes, true)
     r.remember()
     r.problem = Problem { step: .Trouble }
     r.stands(mut a, r.turn, Problem { step: .Trouble })
@@ -534,6 +545,6 @@ priv fn Runner.carry_out(mut r: Runner, mut a: zonu.App, lanes: Lanes, source: z
 }
 
 priv fn Runner.tell(r: Runner, lanes: Lanes, turn: u64, move note: Note) {
-    let _ = lanes.inbox.send(.Asked { turn })
-    let _ = lanes.inbox.send(move note)
+    r.post(lanes, .Asked { turn })
+    r.post(lanes, move note)
 }

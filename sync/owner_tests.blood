@@ -15,6 +15,9 @@ fn AppHere.told(mut s: AppHere, lanes: Lanes, done: Done) needs { std.sys.Fs, st
     s.turn(lanes)
 }
 
+/// The worker that runs says something.
+fn AppHere.hears(s: AppHere, lanes: Lanes, move news: News) { let _ = lanes.news.send(FromWorker { run: s.runner.run, news: move news }) }
+
 fn AppHere.said(s: AppHere) -> zonu.sync_pane.Said { if s.a.sync is .Some(p) { p.said } else { .Nothing } }
 
 /// Turns until it is so.
@@ -166,22 +169,22 @@ test "trying again is about what somebody saw, and not about a refusal that came
         s.start(to, SECRET)
         assert to.starts.try_recv().ok() is .Some(_)
         let refused = Problem { step: .Later { status: 422, wait_s: 0 }, which: fresh_id()? }
-        let _ = to.news.send(.Stands { problem: Problem { step: .Later { status: 0, wait_s: 0 } } })
+        s.hears(to, .Stands { problem: Problem { step: .Later { status: 0, wait_s: 0 } } })
         s.turn(to)
         assert s.status() is .Offline
         s.press([.Retry])
-        let _ = to.news.send(.Stands { problem: refused })
+        s.hears(to, .Stands { problem: refused })
         s.turn(to)
-        let .Some(.Asked { turn }) = to.inbox.try_recv().ok() else { assert false; return }
-        assert to.inbox.try_recv().ok() is .Some(.Woke)
-        let _ = to.news.send(.Asked { turn })
-        let _ = to.news.send(.Stands { problem: refused })
+        let .Some(ToWorker { note: .Asked { turn }, .. }) = to.inbox.try_recv().ok() else { assert false; return }
+        assert to.inbox.try_recv().ok() is .Some(ToWorker { note: .Woke, .. })
+        s.hears(to, .Asked { turn })
+        s.hears(to, .Stands { problem: refused })
         s.turn(to)
         s.until(to, { s => s.status() is .Refused })
         s.press([.Retry])
         s.turn(to)
-        assert to.inbox.try_recv().ok() is .Some(.Asked { .. })
-        assert to.inbox.try_recv().ok() is .Some(.Chose { choice: .Retry, about }) && about == refused
+        assert to.inbox.try_recv().ok() is .Some(ToWorker { note: .Asked { .. }, .. })
+        assert to.inbox.try_recv().ok() is .Some(ToWorker { note: .Chose { choice: .Retry, about }, .. }) && about == refused
     }
 }
 
@@ -236,6 +239,64 @@ layer Useless: Vault {
     fn hash(_data: [u8], mut _out: [u8]) -> bool { false }
     fn seal(_key: [u8], _record: [u8], _nonce: [u8], _aad: [u8], _plain: [u8], mut _sealed: [u8]) -> bool { false }
     fn open(_key: [u8], _record: [u8], _nonce: [u8], _aad: [u8], _sealed: [u8], mut _plain: [u8]) -> bool { false }
+}
+
+/// Everything works but the very first random number, and with it the first worker.
+layer Stumble: Vault needs { Vault } {
+    let fell: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+
+    fn fill(mut out: [u8]) -> bool { if fell.swap(true, .AcqRel) { Vault.fill(mut out) } else { false } }
+    fn derive(secret: [u8], info: str, mut out: [u8]) -> bool { Vault.derive(secret, info, mut out) }
+    fn public_half(seed: [u8], mut out: [u8]) -> bool { Vault.public_half(seed, mut out) }
+    fn hash(data: [u8], mut out: [u8]) -> bool { Vault.hash(data, mut out) }
+    fn seal(key: [u8], record: [u8], nonce: [u8], aad: [u8], plain: [u8], mut sealed: [u8]) -> bool { Vault.seal(key, record, nonce, aad, plain, mut sealed) }
+    fn open(key: [u8], record: [u8], nonce: [u8], aad: [u8], sealed: [u8], mut plain: [u8]) -> bool { Vault.open(key, record, nonce, aad, sealed, mut plain) }
+}
+
+test "a worker never hears what was meant for the one before, nor is it taken for that one" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Pretend(3) } {
+        // Typed after the first one had ended, or also sent to it, as if the window had noticed too late.
+        for late in [false, true] {
+            let t = std.r#test.TempDir.with_prefix("zonu-owner")?
+            defer std.r#test.TempDir.close(move t)?
+            let dir = t.join("a") ?? ""
+            let p = pipes()
+            defer release(move p)
+            provide { Central } { scope {
+                let worker = fork { provide { Stumble } { provide { Wire, Radio, Silent } { work(dir, [], p.2, p.3, p.4, p.5) } } }
+                let to = lanes(p)
+                let said: Option<()> = (try { let s = seat(dir, to, book_of("first"))?; play_stumble(mut s, to, late) }).ok()
+                to.close()
+                worker.join_ok()
+                assert said is .Some(_)
+            } }
+        }
+    }
+}
+
+fn play_stumble(mut s: AppHere, to: Lanes, late: bool) needs { Hub, std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    s.start(to, SECRET)
+    while to.ends.len() == 0 { std.time.sleep(std.time.millis(1)) }
+    s.add("early")
+    if late { s.a.worker.ours.edited(s.a.book, to.inbox) }
+    s.turn(to)
+    assert !s.runner.is_running() && !s.a.worker.owns
+    s.add("later")
+    s.turn(to)
+    assert s.on_disk().todos.len() == 3
+    let old = s.runner.run
+    s.press([.Retry])
+    s.until(to, { s => s.runner.is_running() && s.status() is .Synced })
+    assert s.has("later") && s.runner.run > old
+    // And the other way round: nothing that the first one might still say counts.
+    let _ = to.news.send(FromWorker { run: old, news: .Book { book: book_of("old"), id: 1, turn: s.a.worker.ours.turn } })
+    let _ = to.news.send(FromWorker { run: old, news: .Gone { saved: true } })
+    let _ = to.news.send(FromWorker { run: old, news: .Stands { problem: Problem { step: .Deleted } } })
+    let _ = to.ends.send(old)
+    s.linger(to)
+    assert s.runner.is_running() && s.status() is .Synced && s.has("later") && !s.has("old")
+    s.quit(to)
+    assert s.on_disk().todos.len() == 3 && s.on_disk().todos.any({ t => t.title == "later" })
 }
 
 fn by_hand(edge: Option<Edge>) needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.tasks.Tasks, std.r#test.Asserts } fails { std.sys.IoError } {
