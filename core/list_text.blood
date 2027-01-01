@@ -1,0 +1,101 @@
+/// Whole pages for Share and Services, and the project outline for Copy.
+namespace zonu.share
+
+priv fn project(a: zonu.App) -> Option<u64> {
+    if !a.query.is_empty() { return .None }
+    if a.place is .List { id } && a.book.list_ix(id) is .Some(i) && a.book.lists[i].is_project() { return .Some(i) }
+    .None
+}
+
+/// An outline without tasks can still have something to send.
+pub fn has_outline(a: zonu.App) -> bool {
+    let .Some(i) = project(a) else { return false }
+    let l = a.book.lists[i]
+    a.filter.is_off() && (!l.note.trim().is_empty() || a.book.headings.any({ h => h.list == l.id && h.archived.is_none() }))
+}
+
+/// Use only the visible rows. Group them in project order, even if two headings have the same title.
+/// A project note belongs to the outline. Individual notes, checklists and tags stay private.
+priv fn outline(a: zonu.App, i: u64, p: Vec<zonu.Section>, clipboard: bool) -> str {
+    let l = a.book.lists[i]
+    let groups: Vec<zonu.Section> = [zonu.Section { title: "", ids: [] }]
+    let group = Map.new<u64, u64>()
+    for h in a.book.headings {
+        if h.list != l.id || h.archived.is_some() { continue }
+        group.insert(h.id, groups.len())
+        groups.push(zonu.Section { title: named(a.lang, h.title), ids: [] })
+    }
+    let at = a.book.sources(p)
+    for part in p {
+        for id in part.ids {
+            let .Some(source) = at.lookup(id) else { continue }
+            let t = a.book.at_source(source)
+            let ix = group.lookup(t.heading ?? 0) ?? 0
+            groups[ix].ids.push(id)
+        }
+    }
+    let out: Vec<str> = ["# ${named(a.lang, l.name)}"]
+    if !l.note.trim().is_empty() {
+        out.push("")
+        for n in note_lines(l.note) { out.push("> ${one_line(n)}") }
+    }
+    for g in groups {
+        if g.ids.is_empty() && (g.title.is_empty() || !a.filter.is_off()) { continue }
+        out.push("")
+        if !g.title.is_empty() { out.push("## ${g.title}") }
+        for id in g.ids {
+            let .Some(source) = at.lookup(id) else { continue }
+            let t = a.book.at_source(source)
+            let name = named(a.lang, t.title)
+            if clipboard { name = literal(name, a.today) }
+            out.push("- ${box(t.is_done(), t.canceled)} $name")
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+/// Pasting an outline should never turn a project note or a heading into a to-do.
+priv fn is_outline(rows: Vec<Row>) -> bool {
+    if rows.len() < 2 || rows[0].depth != 0 || !(rows[0].mark is .Plain) || !rows[0].text.starts_with("# ") || !rows[1].gap { return false }
+    let in_note = true
+    for i in 1..rows.len() {
+        let r = rows[i]
+        if r.depth != 0 { return false }
+        if in_note && r.mark is .Plain && (r.text == ">" || r.text.starts_with("> ")) { continue }
+        in_note = false
+        if r.mark is .Plain && r.gap && r.text.starts_with("## ") { continue }
+        if !(r.mark is .Open | .Done | .Canceled) { return false }
+    }
+    true
+}
+
+/// Quote a literal date, including one that already has backslashes before it.
+priv fn literal(name: str, today: i64) -> str {
+    if suffix(name, zonu.dates.Now { minute: today * 1440 }) is .Some(hit) {
+        return "${name[0..hit.0]}\\${name[hit.0..name.len()]}"
+    }
+    name.clone()
+}
+
+priv fn list_text(a: zonu.App, p: Vec<zonu.Section>) -> str {
+    if count(p) == 0 && !has_outline(a) { return "" }
+    if project(a) is .Some(i) { return outline(a, i, p, false) }
+    std.text.join(lines(a.lang, a.heading(), p, a.book, a.today, .Titles), "\n")
+}
+
+pub fn services_text(a: zonu.App) -> str {
+    if !a.picked.is_empty() { return picked_text(a) }
+    if !a.query.is_empty() { return "" }
+    list_text(a, parts(a, false))
+}
+
+/// Read the clicked list without changing page, selection, filter or draft, or copying the book.
+priv fn fixed(mut a: zonu.App, place: zonu.Place, x: f32, y: f32, mut cmds: ui.Cmds<zonu.Msg>) {
+    a.popup = .None
+    let page = zonu.App { book: std.mem.replace(mut a.book, zonu.Book {}), place, lang: a.lang, today: a.today, minute: a.minute }
+    let text = services_text(page)
+    let title = one_line(page.heading())
+    a.book = move page.book
+    if text.is_empty() { return a.say(a.lang.none_to_share(), .None, mut cmds) }
+    a.jobs.push(.Share { text: move text, title: move title, at: .Some((x, y)) })
+}
