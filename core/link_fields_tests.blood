@@ -156,3 +156,55 @@ test "dates and times that links can say" {
     for (text, time) in [("9:30PM", 1290i64), ("21:30", 1290), ("6pm", 1080), ("12 am", 0), ("0:05", 5)] { assert zonu.command.time_of(text) == .Some(time) }
     for text in ["", "9", "930", "24:00", "13pm", "9:3", ":30", "9h", "9:30:10", "٩:30"] { assert zonu.command.time_of(text).is_none() }
 }
+
+test "a time needs a day, and single line fields refuse directional controls" {
+    let b = zonu.Book.new()
+    for fields in ["title=x&when=someday@09:00", "title=x&when=anytime@6pm", "title=a%E2%80%AEb", "title=x&checklist-items=a%E2%81%A6b"] {
+        assert execute(b, "add?$fields&auth-token=$SECRET").is_none()
+    }
+    assert execute(b, "add?title=%D8%A3%D9%87%D9%84%D8%A7&auth-token=$SECRET").is_some()
+}
+
+test "a refused last change leaves all earlier rows and the next ID untouched" {
+    let b = zonu.Book.new()
+    let before = std.json.encode(b)
+    let row = r#"{"type":"to-do","attributes":{"title":"Pack","when":"tomorrow@09:00"}}"#
+    let bad = r#"{"type":"to-do","attributes":{"title":"Book","list-id":999999}}"#
+    for n in [250u64, 500] {
+        let rows = std.text.join([row.clone() for _ in 1..n], ",")
+        let data = ""
+        std.url.encode_component(mut data, "[$rows,$bad]")
+        assert data.len() < 250_000 && execute(b, "json?data=$data&auth-token=$SECRET").is_none()
+        assert std.json.encode(b) == before
+    }
+}
+
+test "adding tags cannot exceed the copyable limit or lose earlier tags" {
+    let b = zonu.Book.new()
+    let list = b.add_list("Garden")
+    for i in 0..101u64 {
+        let id = b.fresh_id()
+        b.tags.push(zonu.Tag { id, name: "tag$i" })
+    }
+    let tags = [b.tags[i].id for i in 0..100u64]
+    b.lists[1].tags = tags.clone()
+    let id = b.add(zonu.Todo { id: 0, list, title: "Dig", tags: tags.clone() })
+    for edit in ["update?id=$id", "update-project?id=$list"] {
+        assert todo_link(mut b, "$edit&add-tags=tag0")
+        assert !todo_link(mut b, "$edit&add-tags=tag100")
+    }
+    assert b.todos[0].tags == tags && b.lists[1].tags == tags
+}
+
+test "a batch indexes newly appended rows before moving them to the top" {
+    let b = zonu.Book.new()
+    let first = b.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Keep" })
+    let id = b.next_id
+    let row = r#"{"type":"to-do","attributes":{"title":"Pack"}}"#
+    let edit = "{\"type\":\"to-do\",\"operation\":\"update\",\"id\":$id,\"attributes\":{\"append-notes\":\"x\"}}"
+    let data = ""
+    std.url.encode_component(mut data, "[$row,${std.text.join([edit.clone() for _ in 0..9], ",")}]")
+    let .Some(out) = execute(b, "json?data=$data&auth-token=$SECRET") else { assert false; return }
+    let .Some(next) = out.book else { assert false; return }
+    assert next.todos[0].id == id && next.todos[0].note == "xxxxxxxxx" && next.todos[1].id == first
+}
