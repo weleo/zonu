@@ -4,9 +4,8 @@ This is the design of sync between devices, stage 1. **No released Zonu syncs.**
 off, nothing runs on a server, and what the README says about privacy stays true until stage 2.
 
 The exact bytes are in `sync/vectors/README.md`, with test vectors beside it. Where this page and that one differ, that one is
-right. This page follows its revision 5 (commit `15700a5`), the last one for stage 1. Things that aren't settled are marked **To
-be confirmed** and collected [at the end](#to-be-confirmed). What the design doesn't solve yet is in [Open
-points](#open-points).
+right. This page follows revision 6. Things that aren't settled are marked **To be confirmed** and collected
+[at the end](#to-be-confirmed). What the design doesn't solve yet is in [Open points](#open-points).
 
 ## What it is
 
@@ -33,28 +32,33 @@ paths travel.
 
 ## The Sync ID
 
-16 random bytes, 128 bits, from the system's generator. Written as **40 digits in ten groups of four**:
+The sync number is 16 random bytes, 128 bits, from the system's generator. Zonu shows it as **28 characters in
+seven groups of four**. This example is for tests only.
 
-- The 16 bytes are read as one big number and written with exactly 39 digits, with zeros in front if needed.
-- The 40th is a check digit after Damm. It catches every single wrong digit and every swap of two neighbours. Of other
-  mistakes, about one in ten gets through.
-- Spaces and hyphens don't matter when it is typed. A wrong length, a wrong check digit or a number of 2^128 and more is refused.
+    CAM1 KVDC 8YQW 5VNM BB3W 94W7 KMJ4
 
-### Why this long, and why digits
+The alphabet is `0123456789ABCDEFGHJKMNPQRSTVWXYZ`. When typing, upper and lower case are alike. I and L count as 1,
+O as 0. ASCII spaces, hyphens, tabs and line breaks (CR and LF) can go anywhere. Zonu points out the first
+character it can't read, including U. Then it checks the length and finally the number itself.
 
-The number isn't only a login, it is also the source of the key. A service that merely checks an account number can slow
-guessing down. Someone who holds a copy of our database can guess on their own machines, as fast as those run. So the number
-has to withstand that:
+The 16 bytes make one unsigned number S, most significant byte first. Append 12 bits, the smallest value that makes
+4096 × S plus that value leave remainder 1 on division by 4093. Write the result five bits at a time, highest first,
+keeping leading zeros. When reading, check the remainder and refuse the number if the last 12 bits have a value
+of 4093 or more. Otherwise the same secret could have two spellings. Only the original 16 bytes go into the keys.
 
-| Form | Strength | Verdict |
-| --- | --- | --- |
-| 16 digits, as Mullvad uses | 53 bits | Right for a login. As a key it falls in about 58 days, on average, to one machine that tries an assumed 10^9 per second |
-| **40 digits** (39 and a check digit) | 128 bits | Chosen |
-| Crockford base32, 26 characters and 2 to check | 128 bits | The alternative: shorter by 12, but needs a full keyboard |
+After the letters are read as above, this catches every single wrong character and every swap of two different
+characters, however far apart. Changing one place changes the number by 1 to 31 times a power of 32. None of
+those differences is divisible by the prime 4093. A swap over k places adds a factor of 32^k − 1. The first
+positive k for which 32^k leaves remainder 1 is 4092, far beyond the 28 places here. Of other mistakes roughly
+one in 4093 gets through.
 
-Digits win because they can be typed on the phone's number pad, read out in any language and never look like a letter. Most
-people will scan a code and never type it. This is one function on each side, so it can still change before stage 2 shows a
-number to anyone, and not after.
+### Why this long, and why base32
+
+The number is also the source of the key. Someone with a copy of the database can try guesses on their own machines.
+No limit on the server can slow that down. So we keep all 128 random bits.
+
+Crockford-style base32 makes the number 12 characters shorter than the decimal form. It leaves out letters easily
+mistaken for digits, and case doesn't matter. The price is needing the full keyboard on a phone. A number pad won't do.
 
 ### Losing it
 
@@ -76,20 +80,37 @@ the Sync ID, and from `B` nobody gets to `T`.
 
 ### On the device
 
-The Sync ID goes into the Keychain, not synchronised with iCloud and only for this device. It is never in `zonu.json`, in the
-sync file, in Zonu's own backups or in a log. What that is worth:
+The Keychain keeps the 16 bytes. They never go into `zonu.json`, the sync file, Zonu's backups or a log.
+The sync file knows the book by the hash of the token. It holds neither the token nor the encryption key.
+The to-dos themselves are readable in these files. A number somebody saves or prints is readable too.
 
-- **On the Mac the app has to ask for the right keychain.** Only the *data protection* keychain knows "this device only". An app
-  has to [select it explicitly and be signed with an access
-  group](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains). Otherwise the item lands in the old
-  file-based keychain, where an update can look like a different app and make macOS ask. **Sync should therefore ship only in
-  builds with a Developer ID**, as automatic updates do.
-- **Separate folders don't separate Keychain items.** Zonu and Zonu Nightly need items with different names. With the same
-  number they are two devices.
-- **"This device only" isn't "never copied".** Such an item [can be part of a device
-  backup](https://support.apple.com/en-sg/guide/security/secb0694df1a/web), protected so that it is useless on another device.
-- **The to-dos themselves are readable on the device.** `zonu.json`, Zonu's backups, the sync file, and a number that somebody
-  saves or prints are not encrypted by Zonu.
+Zonu and Zonu Nightly are separate devices even on one Mac. Each uses a generic password with account `Sync ID`.
+The service is `nu.zo.app.sync` for Zonu and `nu.zo.app.nightly.sync` for Nightly. If the Keychain is locked or
+refuses access, Zonu must say so. Only a missing item means there is no number.
+
+**With an ad-hoc signature.** On macOS 27.3 an ad-hoc signed test program without a provisioning profile tried
+the [data protection keychain](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
+with the attributes below, without an access group. Adding and deleting returned `errSecMissingEntitlement`
+(−34018). Reading in another process found no item (−25300).
+
+For now the library uses the file-based login keychain, with `kSecAttrSynchronizable` false. In the relaunch test
+in `sync/test.sh`, separate runs of the same program wrote the number, read the same bytes and deleted it
+(all three returned 0). The next read found no item (−25300). The test uses a fresh service name each time.
+
+Other software running as the user can read the item only if its access control list allows it. After an update
+an ad-hoc signed app can look like a different app and macOS may ask again. The item stays out of iCloud Keychain.
+There is **no restriction to this device**. A copy of the login keychain file takes the item along.
+
+**With Developer ID, still to do.** Sign each app with a provisioning profile authorising its own
+[`keychain-access-groups` entitlement](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps).
+Use `$(AppIdentifierPrefix)nu.zo.app` or `$(AppIdentifierPrefix)nu.zo.app.nightly` as its group. Keep service and account.
+Set `kSecUseDataProtectionKeychain` to true, `kSecAttrAccessGroup` to that group and `kSecAttrSynchronizable` to false.
+On adding the item set `kSecAttrAccessible` to `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`.
+A [device backup](https://support.apple.com/en-sg/guide/security/secb0694df1a/web) can include it, but another device can't use it.
+
+On first launch look in both stores. If only the login item exists, add its 16 bytes to the new store.
+Read back and compare before deleting the old item. After an interruption, two identical items need only that last
+step. If they differ or either store refuses access, keep both, report the problem and never overwrite one with the other.
 
 ### Room for more keys
 
@@ -906,7 +927,7 @@ HTTPS, binary bodies, `Authorization: Bearer` on every request. A record is an i
 
 ### Limits
 
-The first three are part of the format. The others are **trial defaults of the local test server**, not choices for a public one:
+The first three are part of the format. The others are **trial defaults shared by both servers**, not choices for a public one:
 
 | Limit | Value |
 | --- | --- |
@@ -916,6 +937,9 @@ The first three are part of the format. The others are **trial defaults of the l
 | Storage per book (trial) | 64 MiB, and as much again for parts not yet committed. A receipt counts 56 bytes: id, seq and hash |
 | Requests per book (trial) | 200 at once, 100 more per second |
 | Requests per IP address (trial) | 400 at once, 200 more per second |
+| First writes per address, including a first snapshot part (Function trial) | 5 at once, 1 more per minute. The first write is checked again under lock after admission |
+| Deletions per address (Function trial) | A separate 5 at once, 1 more per minute, even for books that never existed |
+| Open event streams (Function trial) | 8 per book and 32 per address. Release on close, renew every 30 seconds and expire after 45 seconds without renewal |
 | Heartbeat of the event stream (trial) | 15 seconds |
 | Uncommitted parts, receipts (trial) | Kept for 24 hours, and for 30 days after clearing up |
 
@@ -993,14 +1017,21 @@ Two devices of one book can be on different instances. So once a push is committ
 the book and its new head. Each instance that holds streams listens and passes it on. Redis delivers a message [at most
 once](https://redis.io/docs/latest/develop/pubsub/), so the rules above have to catch a lost one.
 
-How an instance listens has to be tried, because Upstash contradicts itself: the [REST
-page](https://upstash.com/docs/redis/features/restapi#subscribe-&-publish-commands) shows `SUBSCRIBE` as an event stream, the [page of the
-command](https://upstash.com/docs/redis/commands/pub-sub/subscribe) says it doesn't work over REST. In this order:
+The Function shares one [REST subscription](https://upstash.com/docs/redis/features/restapi#subscribe-&-publish-commands)
+to `zonu-v1` between all its listeners. It waits for the subscription acknowledgement before asking Postgres for the head.
+Each message carries only `B` and the head, or a deletion hint. The Function forwards only matching heads, in increasing order.
+Deletion or a broken subscription closes the affected device streams. Closing the last stream closes the subscription.
+Node's `fetch` ends a response after 300 seconds without a byte, so every instance that listens publishes a `ping` every two minutes.
 
-1. The event stream of the REST API, one per instance and not one per device.
-2. A plain Redis connection per instance, written by us with Node's built-in modules.
-3. Asking for new heads once a second per instance. That is about $5 a month for each instance on pay-as-you-go, and up to a second
-   slower.
+Before reserving a place, the Function registers a promise with [Vercel's
+`waitUntil`](https://vercel.com/docs/functions/functions-api-reference#cancel-requests) through the
+[request context](https://github.com/vercel/vercel/blob/main/packages/functions/src/get-context.ts). Even if the device
+disconnects during setup, that promise waits for the release attempt. Redis checks both places together on its own clock.
+A failed renewal closes the stream. A late renewal cannot bring a released or expired place back.
+
+This worked across simulated instances. Confirm it with Upstash before launch as the [command
+page](https://upstash.com/docs/redis/commands/pub-sub/subscribe) and the REST page disagree. A failed publish does not
+change the result of a committed write. A failed limit check stops the request with 503.
 
 ## Threats
 
@@ -1013,7 +1044,7 @@ command](https://upstash.com/docs/redis/commands/pub-sub/subscribe) says it does
 | Someone with `T` alone | Can fetch sealed blobs, add junk, delete the book | Content |
 | Someone with an unlocked device | Everything. `zonu.json` isn't encrypted; FileVault protects a Mac that is off | |
 | **Someone with the Sync ID** | **Everything, from anywhere, unnoticed:** read, also what was deleted, change, delete | |
-| Someone who mistypes a number | An empty book, if the check digit fits by chance | Another person's book: the chance is about that of guessing a key |
+| Someone who mistypes a number | An empty book, if the check fits by chance | Another person's book: the chance is about that of guessing a key |
 
 A leaked number can't be blocked. The way out is [a new book](#a-new-book). It protects what is written from then on. What was
 in the old one, deleted to-dos included, may have been read.
@@ -1051,7 +1082,7 @@ Anyone can invent numbers and store sealed bytes. The answers:
 - **A quota per book. Proposal for the start: 32 MiB**, half of what the test server allows. That is about 116,000 short to-dos,
   deleted ones included. Raising it later is easy, lowering it isn't.
 - Limits per book and per address, checked before the body is read where possible. Receipts count towards the quota.
-- A separate, tighter limit for *new* books per address, and for deleting. Pulling never creates a book, only a push does.
+- A separate, tighter limit for *new* books per address, and for deleting. Pulling never creates a book. A push or the first part of a snapshot can.
 - What Vercel's firewall refuses isn't billed as a [CDN request or
   traffic](https://vercel.com/docs/vercel-firewall/vercel-waf/usage-and-pricing).
 - Books that no device has asked for in 12 months are deleted, like any other deletion: the number is used up. The to-dos are
@@ -1061,8 +1092,7 @@ Anyone can invent numbers and store sealed bytes. The answers:
   up. The rest is a [spending limit](https://neon.com/docs/introduction/spending-limits) at Neon and a [monthly
   budget](https://upstash.com/docs/redis/overall/billing) at Upstash, because Vercel's doesn't cover the Marketplace. Vercel's pause can come
   several minutes late, Neon's one to two hours.
-- **New numbers close first.** At half of the budget the server takes no new books, and everyone who already syncs goes on. How
-  it says so isn't in the format yet.
+- **New numbers close first.** At half of the budget the server takes no new books, and everyone who already syncs goes on. The Function can refuse first writes with 503. Automating that switch is still open.
 
 **What people see when the service is paused.** Vercel answers 503 for a paused project. For the devices that is like having no
 network: everything keeps working, changes are kept, and they try again with longer waits. The app shows "Sync is taking a break"
@@ -1220,8 +1250,8 @@ carries its stamp.
 
 ## Hosting: Vercel
 
-Decided by Leonard on 31 December 2026: sync runs on Vercel, with Vercel's own products and its Marketplace only. **Nothing of this
-exists yet.** The plan is one Vercel project of its own at an address like `sync.zo.nu`, apart from the website, so that neither can
+Decided by Leonard on 31 December 2026: sync runs on Vercel, with Vercel's own products and its Marketplace only. **The code is ready for trials.
+Nothing is deployed.** The plan is one Vercel project of its own at an address like `sync.zo.nu`, apart from the website, so that neither can
 take the other down:
 
 | Product | What it does for us |
@@ -1232,8 +1262,8 @@ take the other down:
 
 A push, a snapshot commit and a deletion are each one transaction in Neon, and count only once [several storage servers have
 it](https://neon.com/docs/introduction/architecture-overview). If a wake-up gets lost, [the next pull](#so-that-a-healthy-stream-isnt-a-deaf-one)
-finds the change. We talk to both by plain `fetch`, without a package: to Neon by its [Data
-API](https://neon.com/docs/data-api/overview), to Upstash by its [REST API](https://upstash.com/docs/redis/features/restapi).
+finds the change. We talk to both by plain `fetch`, without a package: to Neon by its [HTTP SQL
+endpoint](https://github.com/neondatabase/serverless/blob/main/src/http/index.ts), to Upstash by its [REST API](https://upstash.com/docs/redis/features/restapi).
 
 - **Why not Redis alone?** It is up to $19 a month cheaper at small scale, but Upstash [copies writes to its second copy a moment
   later](https://upstash.com/docs/redis/features/consistency): if the first fails in between, a confirmed change can be lost.
@@ -1253,8 +1283,8 @@ rules of their own for logs and backups. Those have to be read before the privac
 | Vercel, memory of the instances that hold streams | $22 | $22 to $36 | $46 to $365 |
 | Vercel, CPU, calls, CDN and traffic | under $1 | $2 | $19 |
 | Neon, awake all month | $19 | $19 | $20 to $39 |
-| Upstash | under $1 | $4 | $10 |
-| **Together, about** | **$42** | **$47 to $62** | **$94 to $432** |
+| Upstash | $6 | $10 | $10 |
+| **Together, about** | **$48** | **$53 to $67** | **$94 to $432** |
 
 Assumed for each user: two devices, ten hours connected a day between them, 30 pushes a day, 1.2 MB after a year. A month has 30 days
 and about 4,570 requests: 900 pushes, 900 pulls after a wake-up, 1,385 opened streams, as each ends after 780 seconds, and a pull
@@ -1272,45 +1302,126 @@ after each of those.
 - **[Neon](https://neon.com/docs/introduction/plans)**, Launch plan: $0.106 for each hour of a compute unit, $0.35 per GB and month. The
   smallest size, a quarter unit, is $19.08 for 720 hours. For 1,000 users we allow up to half a unit. At 10 users, asleep for eight hours
   a night, it would be about $13. The history for restoring is left out, a matter of cents.
-- **[Upstash](https://upstash.com/docs/redis/overall/billing)**, pay-as-you-go: $0.20 per 100,000 commands. We allow 4 per request for the
-  limits, and one more for a push or an opened stream, about 20,600 a month per user. From about 240 users the fixed plan for $10 is
-  cheaper. The free tier stops at 500,000, about 24 users.
+- **[Upstash](https://upstash.com/docs/redis/overall/billing)**, pay-as-you-go at $0.20 per 100,000 commands. Each ordinary
+  request costs 5 commands including the calls inside the Lua script. Add 1 per push, 13 to acquire and release each stream
+  and 8 per renewal (25 renewals in 780 seconds). That gives about 320,000 commands per user per month before retries,
+  subscriptions, pings, extra deliveries and new books. At about 16 users the $10 fixed plan becomes cheaper. Check its
+  bandwidth limit, the CPU cost of renewals and actual billing before launch.
 
 Hosting is looked at again at 1,000 users.
 
 ### Portable in code
 
-Devices only ever speak plain HTTP and Server-Sent Events to our own address, so the server can move without a new Zonu.
+Devices only speak HTTP and Server-Sent Events to our address. `sync/server/handler.mjs` parses and bounds the requests.
+The storage interface is one atomic `execute` per operation, keyed by `B = SHA-256(token)`. `local.mjs` wraps the memory
+and file stores for one process. `neon.mjs` sends a parameterised SQL statement to the primary over HTTPS. Another Postgres
+adapter can call the same function. Sequence numbers travel as decimal strings even past JavaScript's exact number range.
 
-- **Today** `sync/server/handler.mjs` has the rules, limits and streams in one module and knows nothing of Vercel. `store.mjs` keeps
-  whole books in memory for the tests, or in files.
-- **Stage 2 builds** the rules as a plain module without any Vercel API, a small storage interface, the adapters for Neon and Redis, and
-  the entry points for Vercel Functions. The functions in Neon are plain Postgres and repeat some of the rules, so the memory store and
-  Neon have to pass the same tests.
+`server/001-sync.sql` takes a transaction lock for that book, even when it doesn't exist yet. Different books can proceed
+independently. Indexes find a receipt by id and a page by sequence. A rejected push rolls back as a whole. Deletion
+cascades to receipts, payloads and parts and leaves just the hash in `zonu.retired`. Expired staging and receipts are
+reclaimed on next access. A partially uploaded snapshot can still occupy its allowance for a day.
+
+Each PUT stores one part. Commit checks the epoch, prior snapshot and up to 4,096 part numbers, then promotes the upload
+in place. A stale commit drops only its own staging. In the same transaction Postgres deletes the covered payloads
+and marks just the last covered receipt with the expiry for that whole prefix. Replacing a snapshot at the same floor
+leaves the deadline alone. At 64 MiB, even the smallest changes (256 bytes plus a 56-byte receipt) give at most 215,092
+live payloads. The Function allows 20 seconds for this Neon request and 10 seconds for other requests. That leaves
+5 seconds for the Redis limit check and 5 for transport before the Mac's 30-second timeout.
 
 The calculations for other hosts are in the
 [history of this page](https://github.com/weleo/zonu/blob/4156fdfede2195ea3f9a21db0949255997536f8d/docs/sync.md#hosting-and-cost).
 
+### Function settings
+
+Use `sync/` as the root of a separate project. Its `vercel.json` keeps Git deploys off, serves an empty static directory
+and routes `/v1/*` to one [Node Function](https://vercel.com/docs/functions/runtimes/node-js) in Frankfurt. Use
+[Node 26](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions), Pro and Fluid compute. Allow 800 seconds
+and request cancellation. The Function expects Vercel directly in front of it and one
+[`x-vercel-forwarded-for`](https://vercel.com/docs/headers/request-headers#x-vercel-forwarded-for) address. It hashes
+that address for the limits, an IPv6 one by its first 64 bits, ignores ordinary forwarded headers and refuses a missing or ambiguous address.
+
+Run `sync/server/001-sync.sql` once as the migration owner. Give a separate runtime role only schema usage and execute on
+`zonu.run(text,jsonb,jsonb,boolean)`. Keep the owner and the runtime credentials apart. Use a writable primary with the
+default READ COMMITTED isolation. No read replica, Data API, JWT signing service or vendor package is needed.
+
+| Environment variable | Function only |
+| --- | --- |
+| `DATABASE_URL` | Postgres connection string of the runtime role on the Neon primary, including its password. The adapter replaces the endpoint label with `api` and posts to `/sql` with `Neon-Connection-String` |
+| `UPSTASH_REDIS_REST_URL` | HTTPS origin of a dedicated Upstash Redis instance |
+| `UPSTASH_REDIS_REST_TOKEN` | REST token with rights for the limit scripts, publish and subscribe |
+| `ZONU_CLOSE_SIGNUPS` | Optional. Set to `1` to refuse first writes with 503 while existing books keep working. Defaults to `0` |
+
+Keep these values in the host's private environment. Never expose them to the clients, commit them or log requests.
+Use separate stores for different environments.
+
+### Local trials
+
+Run `node --test` and `node sync/bench/hosted.mjs` at the repository root. No credentials are needed. The same server and
+client suites run against the reference server and through the Function. The doubles check the HTTP requests, return
+Neon's raw text rows and Upstash's REST results and split event frames. They use the local transactions in place of
+Postgres and model the rate scripts in memory. **They don't execute SQL or Lua.**
+
+The original schema and scripts also ran against local Postgres 18.4 and Redis 7.2 in review. Over 100,000 random operations
+gave the same answers as the reference store. Racing first writes, publications and deletions over up to 64 connections
+lost nothing and left no gaps. A push into a book with 400,000 receipts took about 1 ms.
+
+With separate payloads and renewable leases, all 80 Blood sync tests passed locally through the Function using the same
+database versions and a role that may only call `zonu.run`. Another 21,448 operations matched the reference store.
+In 20 races over 48 database connections, one snapshot won each time and all concurrent edits arrived once.
+Two local instances handled 32 rapid reconnects. Eight listeners kept their places past the first expiry, a ninth
+was refused and all eight received the next change. Closing them released all places and subscriptions.
+
+- In 100 edits of a star, both servers took **2 requests and 1,692 bytes per edit** on average over loopback HTTP/1.1.
+  One writer pushed, one listening device received the event and pulled. Three warm sockets including the stream.
+  Counts include client headers and framing both ways, exclude setup, TCP and TLS. Both clients ended with the same state.
+- Per edit the Function made **2 SQL requests** (about 1,978 bytes of simulated JSON in both directions together) and
+  **3 REST requests** (two limit checks and one publish, 11 commands). A first write takes an extra SQL call and
+  an admission check. There is no open SQL connection per listener. A lease renewal makes one Redis request.
+- 1,000 idle device streams held across four simulated instances used **4 subscriptions**, 1,000 head reads and
+  3,004 Redis requests including closing before the first renewal, or 18,004 modelled commands. All leases were released. This measures
+  fan-out in one Node process. It cannot tell us how Vercel packs instances.
+- Trials also cover a lost response followed by 64 concurrent retries, a conflicting replay after compaction,
+  a delete during admission, a wake-up during a head read, oversized and streaming bodies, a near-1 MiB push and
+  paged pull, a 262,144-byte part, token rotation, spoofed addresses, full quotas and provider failures.
+
+### Time a full snapshot
+
+After deployment, use a **scratch sync host with its own stores** and the trial limits. From the repository root run
+
+    node sync/bench/snapshot.mjs --scratch https://SCRATCH-SYNC-HOST
+
+The script generates its own token and uses the public API. It makes about 5,000 requests and sends about 90 MiB.
+It fills the book, checks that one more change gets 507 and uploads 4,096 parts of 8 KiB each. It times just the
+commit and an identical retry over HTTP, then verifies the floor, the first receipt and the last part. It requests
+deletion on exit, including on Ctrl-C. The permanent deletion mark remains. Hosted runs incur usage.
+
+On local Postgres 18.4 the median commit of 215,092 changes fell from 1,436 ms to 100 ms over three runs of each
+schema. Filling the book in batches of 256 took 3.57 seconds instead of 2.98. These are direct database timings.
+The HTTP script took 100 ms for the commit and 1 ms for the retry over loopback with local Postgres and Redis.
+Repeat it on the intended Neon size to measure the hosted path.
+
+### Restore with the service stopped
+
+1. Stop requests, drain writes and end all streams. Export all hashes in `zonu.retired` from the latest primary
+   **before** restoring. Without the current deletion marks an older book could come back.
+2. Restore offline. In one transaction union the saved marks into `zonu.retired` with `ON CONFLICT DO NOTHING`.
+   Delete matching rows in `zonu.books` so their changes and parts go too. Delete every `zonu.uploads` row with
+   non-null `expires`. Set `staged = 0` and `epoch = replace(gen_random_uuid()::text, '-', '')` on every remaining book.
+3. Verify the marks, fresh epochs, snapshot parts and gapless tails before reopening. Start with fresh subscriptions.
+   [Devices rejoin and repair](#the-devices-are-the-truth). Staggering those repairs is still open.
+
 ### Before a public server
 
-The local server is for tests. Known work, found in review:
-
-| What | Why |
-| --- | --- |
-| Index the receipts | The test server copies them all on each push. In review one push took 0.03 ms with none, 3.4 ms with 100,000 and 19.3 ms with 400,000, and all other books waited |
-| One transaction for a push, a commit and a deletion | Loading and saving is only safe within one process. Two at once could lose a change. To be tried: each as one function in Postgres that locks its book, called over the Data API |
-| Never show a change before it is safe | Otherwise a device moves on past a change that can still be lost, and its snapshot can wipe out another. Pulls, heads and wake-ups may only use what is committed, and never [a read replica](https://neon.com/docs/introduction/read-replicas), which can be behind |
-| Signed tokens for the Data API | It takes only [tokens that we sign](https://neon.com/docs/data-api/custom-authentication-providers), with the public key at an address of ours. It has no other protection, so the rights in the database have to be right |
-| Whether Neon may sleep | It [sleeps after 5 minutes](https://neon.com/docs/introduction/scale-to-zero) without a request, and the next takes a few hundred milliseconds longer. Measure that, then decide whether to keep it awake |
-| A limit on new and deleted books per address | Any random token opens a book and gets the full quota, and each `DELETE` leaves 32 bytes forever |
-| A limit on open streams per book and address | One token could hold 3,000 of them |
-| The right IP address behind a proxy | Otherwise all people share one limit |
-| A written procedure for restoring | New epochs for all books, and uploads in progress dropped. The marks of deleted books have to survive it, or books deleted since then come back. [A restore in Neon](https://neon.com/docs/introduction/branch-restore) overwrites what is there, so the marks have to be copied over from the state before. What devices then bring back, and what not, is in [The devices are the truth](#the-devices-are-the-truth) |
-| Clear up an abandoned upload | One of more than half the room for uncommitted parts can block the next for up to 24 hours |
-| Spread out repairs | After a restore all devices repair at once and may send the same. That is harmless but multiplies the traffic. A random wait, and a look at what has arrived meanwhile, would avoid it |
-| Load test with idle streams | How many share an instance decides [the cost](#what-it-costs-a-month) |
-| Try how wake-ups cross instances | Upstash's own pages disagree on it, see [Between instances](#between-instances) |
-| Try the largest push, page and part | Vercel takes [4.5 MB per request](https://vercel.com/docs/functions/limitations#request-body-size), and our 1 MiB is about 1.4 MB as base64. We found no limit for Neon's Data API |
+- On a scratch Neon branch run the migration and `sync/server/testing/transactions.sql` with errors fatal. The trial rolls back.
+  Try a restore with a newer deletion mark, check the largest SQL request and reply and [time a full snapshot](#time-a-full-snapshot).
+- On Vercel, disconnect and reconnect more than eight times within 45 seconds. Check that places are returned promptly
+  and an active stream still holds both places after several renewals.
+- On the actual hosts check proxy headers, route rewrites, cancellation, the Redis scripts and subscription lifetime,
+  cross-instance delivery, packing of idle streams, CPU and bytes charged. Measure the delay of waking Neon from
+  [sleep](https://neon.com/docs/introduction/scale-to-zero) before deciding whether to keep it awake.
+- Decide the public quota and inactivity policy. Install spending limits and monitoring without content, and connect
+  the new-book switch to the budget. None of these trials provision or configure a service.
 
 ## Later: AI
 
@@ -1368,33 +1479,38 @@ every change and devices that check it, and a separate key for each list an agen
 
 ### Decisions for Leonard
 
-| | Question | Recommendation |
-| --- | --- | --- |
-| 1 | 40 digits or 28 letters and digits? Final once people have numbers | 40 digits |
-| 2 | When should a device stay connected? | While Zonu runs, even with the window closed, on our own event stream |
-| 3 | Free for everyone? | Yes to begin with: 32 MiB per book, at most $300 loss a month, new numbers closed at half of the budget. If it is used up, sync pauses and the app says so. |
-| 4 | Where does sync run? | **Decided on 31 December 2026:** on Vercel, with its own products and its Marketplace only. The plan is [Functions, Neon Postgres and Upstash Redis](#hosting-vercel) |
-| 5 | In which region do Functions, Neon and Redis run? | Frankfurt, all three. That isn't a promise about all traffic, logs and backups |
-| 6 | Delete books nobody has used for 12 months? The number is then used up | Yes. It is in the proposed warning |
-| 7 | Keep both when two Macs with to-dos join, lists of the same name included? | Yes. A device that lost its sync file is another case: there, a few to-dos can be double and deleted ones can come back once. Accept that too |
-| 8 | Should a reminder that rang on the Mac stay quiet on the iPhone? | No. Each device rings. It is being built that way |
-| 9 | Sync only in builds with a Developer ID? | Yes |
-| 10 | Deleted to-dos stay in the encrypted book until the book is deleted. Is that acceptable for now? | Yes for v1. It is what keeps deleted things deleted. With 5 new to-dos a day a book has about 3 MB after five years. Anyone with the number can read the deleted ones, and a full book needs a new number. The warning says so |
-| 11 | With sync on, unticking a repeating to-do leaves the next one in the list, and the unticked one no longer repeats. [Is that acceptable for now?](#repeating-to-dos) | Yes for v1. Otherwise two devices can lose the series or have it twice. Without sync nothing changes |
-| 12 | Keep the books in Neon Postgres, or only in Redis for up to $19 a month less at small scale? | Neon. Redis can lose a change that it has already confirmed, and Neon confirms one only once it is safe. [More](#hosting-vercel) |
+Leonard made the decisions marked **DECIDED** on 31 December 2026. For every **OPEN** row no decision has been made.
+The last column then gives only a recommendation.
+
+| | State | Question | Decision or recommendation |
+| --- | --- | --- | --- |
+| 1 | **DECIDED** | Sync number | 28 characters in Crockford-style base32 (no I, L, O, U, input case-insensitive, I/L read as 1 and O as 0), shown in groups of four. Replaces the 40-digit Damm format. 128 random bits plus a check. |
+| 2 | **OPEN** | When should a device stay connected? | While Zonu runs, even with the window closed, on our own event stream |
+| 3 | **OPEN** | Free for everyone? | Yes to begin with: 32 MiB per book, at most $300 loss a month, new numbers closed at half of the budget. If it is used up, sync pauses and the app says so. |
+| 4 | **DECIDED** | Where does sync run? | On Vercel, with its own products and its Marketplace only. The plan is [Functions, Neon Postgres and Upstash Redis](#hosting-vercel) |
+| 5 | **OPEN** | In which region do Functions, Neon and Redis run? | Frankfurt, all three. That isn't a promise about all traffic, logs and backups |
+| 6 | **OPEN** | Delete books nobody has used for 12 months? The number is then used up | Yes. It is in the proposed warning |
+| 7 | **OPEN** | Keep both when two Macs with to-dos join, lists of the same name included? | Yes. A device that lost its sync file is another case: there, a few to-dos can be double and deleted ones can come back once. Accept that too |
+| 8 | **OPEN** | Should a reminder that rang on the Mac stay quiet on the iPhone? | No. Each device rings. It is being built that way |
+| 9 | **OPEN** | Sync only in builds with a Developer ID? | Yes |
+| 10 | **OPEN** | Deleted to-dos stay in the encrypted book until the book is deleted. Is that acceptable for now? | Yes for v1. It is what keeps deleted things deleted. With 5 new to-dos a day a book has about 3 MB after five years. Anyone with the number can read the deleted ones, and a full book needs a new number. The warning says so |
+| 11 | **DECIDED** | Unticking a repeating to-do | Unticking a repeating to-do behaves the same with sync on as off. No lingering successor if avoidable, matching the non-sync behaviour after the B01 fix. The [section on repeats](#repeating-to-dos) will follow with the engine change. |
+| 12 | **DECIDED** | Where does the server keep the books? | Neon for durable data. Redis only for rate limits and wake-ups. [More](#hosting-vercel) |
+| 13 | **OPEN** | Wait for the drive on every save? | Keep the [present barriers and exceptions](#two-files-and-a-crash). Normally the engine doesn't wait for the drive. A power cut can cost the last moments. |
+| 14 | **OPEN** | What should Zonu say when the file was changed outside sync? | See “Changed while Zonu wasn't looking” and the two rows after it in [Wording](#wording). |
 
 ## Open points
 
-What the design doesn't solve yet:
-
-| | What is open | Proposal |
-| --- | --- | --- |
-| 1 | **The examples of two fresh installs** are made in different minutes, so they aren't exact twins and show up twice after joining | If the joining book is nothing but untouched examples, leave it out |
-| 2 | **A server that withholds, rolls back or forks** isn't noticed | A digest and a count per device in a new record kind, together with the sign of life |
-| 3 | **Deleted to-dos stay**, and so a book only grows | Empty them once all known devices have seen the delete, as [described above](#a-device-that-was-away-for-months) |
-| 4 | **How many idle streams share an instance on Vercel** isn't published, and it decides the cost | A load test before opening to the public |
+| | State | What came up | Decision or proposal |
+| --- | --- | --- | --- |
+| 1 | **DECIDED** | Examples on two fresh installs can show up twice | On 31 December 2026 Leonard decided that on a fresh install, the example to-dos are removed when the device joins an existing sync number. |
+| 2 | **OPEN** | **A server that withholds, rolls back or forks** isn't noticed | A digest and a count per device in a new record kind, together with the sign of life |
+| 3 | **OPEN** | **Deleted to-dos stay**, and so a book only grows | Empty them once all known devices have seen the delete, as [described above](#a-device-that-was-away-for-months) |
+| 4 | **OPEN** | **How many idle streams share an instance on Vercel** isn't published, and it decides the cost | A load test before opening to the public |
 
 ## To be confirmed
+
+These points remain **OPEN**.
 
 - How wake-ups cross instances, and what else [has to be tried](#before-a-public-server) with Neon and Upstash.
 - The limits of a public server, and how it says that it takes no new books.
