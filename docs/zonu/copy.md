@@ -87,15 +87,15 @@ With the sound off, the first one reads "Tick this box". Pictures: "Change the s
 >
 > Open a to-do to add a reminder or files, break it into subtasks or leave yourself a note or comment.
 
-Picture: The Zonu window with a list called New flat. Paint the hallway is open beside it, with its due date, reminder, subtasks, note and
+Picture: The Zonu window with a project called New flat. Paint the hallway is open in it, with its deadline, reminder, subtasks, note and
 comment.
 
 ### Today and what’s next
 
-> Today gathers what’s planned or due by today across your lists. Upcoming shows future starts and deadlines.
+> Today gathers what’s planned or due by today across your projects. Upcoming shows future starts and deadlines.
 > Star a to-do to keep it close, or put a #hashtag in it and click that to see all the others that have it.
 >
-> Group lists into folders. Drag a to-do to move it between lists or reorder it within one. And when your Mac goes dark, so does Zonu.
+> Group projects into areas. Drag a to-do to move it between projects or reorder it within one. And when your Mac goes dark, so does Zonu.
 
 Picture: Upcoming in dark mode, with to-dos grouped by day, starting tomorrow.
 
@@ -103,7 +103,7 @@ Picture: Upcoming in dark mode, with to-dos grouped by day, starting tomorrow.
 
 > ## Jot it down. Stay in the zone.
 >
-> You’re halfway through a sentence when you remember the bread. Press **⌃ ⌥ W**, type “Buy bread tomorrow” and hit Return. Back to your
+> You’re halfway through a sentence when you remember the bread. Press **⌃ Space**, type “Buy bread tomorrow” and hit Return. Back to your
 > sentence.
 >
 > That’s Quick Add. It works in any app, and finds to-dos, too.
@@ -118,7 +118,7 @@ costs nothing: whoever doesn't hear it loses nothing.
 
 > Add, find and tick off to-dos without the mouse. No animation keeps you waiting longer than 200 milliseconds.
 
-⌘ N New to-do · ⌘ L New list · ⌘ F Search · ⌘ D Complete
+⌘ N New to-do · ⌥ ⌘ N New project · ⌘ F Search · ⌘ K Complete
 
 ### Speed
 
@@ -174,7 +174,7 @@ Once Zonu is notarised, steps 2 and 3 and the line under the first button go.
 
 > **Only on your Mac.** Your to-dos are kept in a file there. So there’s no sync, no sharing and no app for your phone.
 >
-> **Keep it running.** Reminders and Quick Add work while Zonu is running. You can close its window, but ⌘ Q ends them, too.
+> **Keep it running.** Quick Add works while Zonu is running. You can close its window, but ⌘ Q ends it, too. Reminders come either way.
 >
 > **Getting updates.** Check the [changelog](/changelog/) for new versions, then download them here.
 
@@ -263,7 +263,7 @@ A new book opens in the Inbox with Night lake behind it. No welcome window.
 2. Type “Call Grandma tomorrow” in the bar above ★
 3. Double-click a to-do to add a date, subtasks or a note *(due today)*
 4. Press ⌃⌥W in any other app to add a to-do
-5. Pick another picture with the Scene button
+5. Pick another picture under More at the bottom
 
 - The third is a correction: today it says "Click a to-do", but one click only picks it (`view/view_tests.blood`, "a click picks a to-do, a
   double click opens it").
@@ -279,7 +279,7 @@ In German:
 2. Tipp oben «Morgen Grosi anrufen» ein ★
 3. Doppelklick auf ein To-do: für Datum, Schritte oder Notiz *(due today)*
 4. Drück ⌃⌥W in einer anderen App und schreib ein To-do auf
-5. Such dir unten bei «Bild» ein anderes aus
+5. Such dir unten bei «Mehr» ein anderes Bild aus
 
 Einkauf (Brot, Kaffeebohnen, Äpfel), Filme für später (Paddington 2, Good Bye, Lenin!), Arbeit (Die Woche planen).
 

@@ -469,9 +469,12 @@ struct Step {
 }
 
 /// Something that is being typed, or set bit by bit. All of it is one step, which is made when it ends. It is about one
-/// field of the to-do that is open in `here`, or about its subtask `id`.
+/// field of the to-do that is open in `here`, or about its subtask `id`, or about the note of project `id`.
 @derive(Copy, Eq)
-struct Run { what: zonu.What, id: u64, here: Here }
+struct Run { what: zonu.What, id: u64, here: Here, emptied: bool = false }
+
+/// Whether it is the note of project `id`, which is written over its page. No to-do is open then.
+fn Run.is_project(r: Run) -> bool { r.what is .Note && r.here.open == 0 }
 
 /// Whether the field that `r` is about says the same in both.
 fn Run.is_same(r: Run, x: zonu.Todo, y: zonu.Todo) -> bool {
@@ -523,12 +526,19 @@ fn snoozes_but(off: Vec<zonu.PutOff>, id: u64) -> Vec<zonu.PutOff> { [p for p in
 /// Makes that field in `b`, and the snooze that goes with a reminder, what it was in `kept`.
 fn Run.take_out(r: Run, mut b: zonu.Book, mut off: Vec<zonu.PutOff>, kept: zonu.Book, was: Vec<zonu.PutOff>) {
     let id = r.here.open
+    if r.is_project() {
+        if kept.list_ix(r.id) is .Some(i) && b.list_ix(r.id) is .Some(k) { b.lists[k].note = kept.lists[i].note.clone() }
+        return
+    }
     // The tags that were made for it as well.
     if r.what is .Add | .Title && b.todo_ix(id) is .Some(k) {
         let mine = [x for x in b.todos[k].tags if !kept.tags.any({ t => t.id == x })]
         b.tags.retain { t => !mine.contains(t.id) }
     }
-    if r.what is .Add && kept.todo_ix(id).is_none() { b.todos.retain { t => t.id != id } }
+    if r.what is .Add && kept.todo_ix(id).is_none() {
+        b.todos.retain { t => t.id != id }
+        b.today.retain { x => x != id }
+    }
     let (.Some(i), .Some(k)) = (kept.todo_ix(id), b.todo_ix(id)) else { return }
     r.give(mut b.todos[k], kept.todos[i])
     if !(r.what is .Reminder) { return }
@@ -542,6 +552,7 @@ fn Run.take_out(r: Run, mut b: zonu.Book, mut off: Vec<zonu.PutOff>, kept: zonu.
 /// looks at nothing but this to-do.
 fn Run.changed(r: Run, kept: zonu.Book, was: Vec<zonu.PutOff>, now: zonu.Book, off: Vec<zonu.PutOff>) -> bool {
     let id = r.here.open
+    if r.is_project() { return kept.list_ix(r.id) is .Some(i) && now.list_ix(r.id) is .Some(k) && kept.lists[i].note != now.lists[k].note }
     // A new to-do is there once something is in it, and gone again without that.
     if kept.todo_ix(id).is_some() != now.todo_ix(id).is_some() { return true }
     let (.Some(i), .Some(k)) = (kept.todo_ix(id), now.todo_ix(id)) else { return false }
@@ -564,9 +575,10 @@ fn Change.is_new_tags(c: Change, id: u64, now: zonu.Book) -> bool {
     c is .Tags { p } && p.values.is_empty() && p.spots.is_empty() && now.todo_ix(id) is .Some(k) && p.fresh.all({ x => now.todos[k].tags.contains(x) })
 }
 
-/// Whether to-do `id` is gone and nothing else is different. A new one goes with the last that was in it.
-fn is_gone(changes: Vec<Change>, id: u64) -> bool {
-    changes.len() == 1 && changes[0] is .Todos { p } && p.fresh.is_empty() && p.spots.len() == 1 && p.spots[0].id == id && p.values.len() == 1 && p.values[0].id == id
+/// Whether to-do `id` is gone, with its place in Today, and nothing else is different. A new one goes with the last that was in it.
+fn is_gone(changes: Vec<Change>, id: u64, today: Vec<u64>) -> bool {
+    let alone = changes.len() == 1 || changes.len() == 2 && changes[1] is .Today { ids } && [x for x in ids if x != id] == today
+    alone && changes[0] is .Todos { p } && p.fresh.is_empty() && p.spots.len() == 1 && p.spots[0].id == id && p.values.len() == 1 && p.values[0].id == id
 }
 
 /// Whether what changed is that field and nothing else.
@@ -575,6 +587,16 @@ fn Run.is_all(r: Run, changes: Vec<Change>, was: Vec<zonu.PutOff>, now: zonu.Boo
     if !(if r.what is .Reminder { snoozes_but(was, id) == snoozes_but(off, id) } else { was == off }) { return false }
     if changes.is_empty() { return true }
     if r.what is .Add { return changes.all({ c => is_new(c, r.id, now) }) }
+    if r.is_project() {
+        if changes.len() != 1 { return false }
+        let .Lists { p } = changes[0] else { return false }
+        if !p.spots.is_empty() || !p.fresh.is_empty() || p.values.len() != 1 || p.values[0].id != r.id { return false }
+        let .Some(k) = now.list_ix(r.id) else { return false }
+        let x = p.values[0].clone()
+        x.note = now.lists[k].note.clone()
+        Item.own(mut x, now.lists[k])
+        return x == now.lists[k]
+    }
     if changes.len() != (if r.what is .Title && changes.any({ c => c.is_new_tags(id, now) }) { 2 } else { 1 }) { return false }
     let .Todos { p } = changes[0] else { return false }
     if !p.spots.is_empty() || !p.fresh.is_empty() || p.values.len() != 1 || p.values[0].id != id { return false }
@@ -598,6 +620,8 @@ pub struct History {
     priv back: Vec<Step> = []
     priv on: Vec<Step> = []
     priv run: Option<Run> = .None
+    /// The order written by the first letter of a new card, if it was placed between two rows of Today.
+    priv placed: Option<Vec<u64>> = .None
     /// What this run is about is something else now than when it began.
     priv typed: bool = false
     /// Something was forgotten since `App.forget_unsent` looked.
@@ -702,7 +726,7 @@ fn send_all(mut steps: Vec<Step>, upto: i64, least: i64, logged: Option<i64>) {
         let at = next
         for c in steps[i].changes { if c is .Rest { it } { next = it.logged } }
         // Log Completed did nothing but this. If all of it went there anyway, taking it back would do nothing.
-        over[i] = steps[i].what is .Log && next == at && !steps[i].changes.any({ c => c.waits(upto) })
+        over[i] = (steps[i].what is .Log | .Assistant { log: true }) && next == at && !steps[i].changes.any({ c => c.waits(upto) })
     }
     let k: u64 = 0
     steps.retain { _ => { k += 1; !over[k - 1] } }
@@ -809,14 +833,28 @@ pub fn History.typing(h: History) -> Option<Trace> { if h.run is .Some(r) { .Som
 /// Whether exactly this is being typed.
 pub fn History.is_typing(h: History, what: zonu.What, id: u64) -> bool { h.run is .Some(r) && r.what == what && r.id == id }
 
+/// Only the card itself can say that erasing its last words took it out of the book.
+pub fn History.emptied(mut h: History, id: u64) {
+    if h.run is .Some(r) && r.here.open == id { h.run = .Some(Run { emptied: true, ..r }) }
+}
+
+pub fn History.placed_today(mut h: History, ids: Vec<u64>) { h.placed = .Some(ids.clone()) }
+
+/// Erasing the first letter gives back the previous order only if nobody else changed it since.
+pub fn History.unplace_today(mut h: History, mut ids: Vec<u64>) {
+    if std.mem.take(mut h.placed) is .Some(placed) && ids == placed { ids = h.kept.today.clone() }
+}
+
 /// Ends the run. True if it made a step: one that ended where it began doesn't.
 pub fn History.finish(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>) -> bool {
     h.typed = false
     let .Some(r) = std.mem.replace(mut h.run, .None) else { return false }
+    let placed = std.mem.take(mut h.placed)
+    let order_ok = r.what != .Add || h.kept.today == b.today || placed is .Some(ids) && ids == b.today
     let changes = look(mut h.kept, b)
-    if r.is_all(changes, h.off, b, off) { return h.add(move changes, off, r.what, r.here) }
+    if order_ok && r.is_all(changes, h.off, b, off) { return h.add(move changes, off, r.what, r.here) }
     // All that was in a new to-do was erased, and so it went. What takes that back brings the words back with it.
-    if r.what != .Add && is_gone(changes, r.here.open) { return h.add(move changes, off, .Delete, r.here) }
+    if r.emptied && is_gone(changes, r.here.open, b.today) { return h.add(move changes, off, .Delete, r.here) }
     // Something else passed behind the history meanwhile. As in `ready` it ends there, and only what was typed is a step.
     if !apply(mut h.kept, move changes) {
         h.clear()
