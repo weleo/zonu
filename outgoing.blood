@@ -1,0 +1,80 @@
+/// Crossing the edge starts a native copy. A drag that stays in the window never takes that route.
+namespace zonu.drag
+
+pub struct Outside {
+    bounds: ui.Rect = ui.Rect.zero()
+    owner: ui.Id = ui.NO_KEY
+    up: Option<zonu.Msg> = .None
+}
+
+/// A fast release can arrive with the very first move outside. Never reorder a list in that case.
+/// If the window also sees the release during a native drag, wait for the destination to confirm it.
+pub fn Outside.release(mut o: Outside, mut msg: zonu.Msg) {
+    let (x, y) = match msg {
+        .Drop { drag } => (drag.x, drag.y)
+        .CarryDrop { to } => (to.x, to.y)
+        _ => return
+    }
+    if !zonu.holds(o.bounds, x, y) {
+        msg = if msg is .Drop { .. } { .DragCancel } else { .CarryCancel }
+    } else if !o.owner.is_none() { o.up = .Some(std.mem.replace(mut msg, .Still)) }
+}
+
+/// Export only the row that has the pointer. Other drags, including steps and areas, stay private.
+fn Outside.text(o: Outside, a: zonu.App, owner: ui.Id) -> str {
+    if a.drag is .Some(d) && owner == a.row_id(d.id) && !zonu.holds(o.bounds, d.x, d.y) { return zonu.share.dragged(a, d.id) }
+    if a.carry is .Some(c) && !c.gone && owner == zonu.sidebar.list_row(c.id) && !zonu.holds(o.bounds, c.x, c.y) {
+        return zonu.share.project_text(a, c.id)
+    }
+    ""
+}
+
+pub fn Outside.turn(mut o: Outside, mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, scale: f32) -> bool needs { Drag } {
+    o.bounds = ui.Rect.new(0.0, 0.0, w.slab.v.vw, w.slab.v.vh)
+    if o.owner.is_none() {
+        if a.drag is .None && a.carry is .None || Drag.ready() == 0 { return false }
+        let text = o.text(a, w.drag_id())
+        if text.is_empty() || Drag.start(std.bytes.of_str(text)) == 0 { return false }
+        o.owner = w.drag_id()
+    }
+    let (x, y) = (0.0f32, 0.0f32)
+    let change = Drag.next(mut x, mut y)
+    o.feedback(mut w, mut a, change, x / scale, y / scale)
+}
+
+const MOVED: u32 = 1
+const RETURNED: u32 = 2
+
+/// Only a drop accepted by our window may release the original drag here. Everything else cancels it.
+fn Outside.feedback(mut o: Outside, mut w: ui.Scene<zonu.Msg>, mut a: zonu.App, change: u32, x: f32, y: f32) -> bool {
+    if o.owner.is_none() || change == 0 { return false }
+    let owner = o.owner
+    let here = change == RETURNED && zonu.holds(o.bounds, x, y)
+    if change != MOVED {
+        o.owner = ui.NO_KEY
+        if std.mem.replace(mut o.up, .None) is .Some(msg) {
+            if !w.drag_id().is_none() { return false }
+            let same = match msg {
+                .Drop { drag } => owner == a.row_id(drag.id)
+                .CarryDrop { to } => owner == zonu.sidebar.list_row(to.id)
+                _ => false
+            }
+            let cmds = ui.dispatch_prepare(mut w)
+            if !here || !same || w.rect_of(owner).is_none() { msg = if msg is .Drop { .. } { .DragCancel } else { .CarryCancel } }
+            a.update(move msg, mut cmds)
+            ui.dispatch_enqueue(mut w, move cmds)
+            return true
+        }
+    }
+    if w.drag_id() != owner { return false }
+    let event: ui.Input = if change == MOVED { .Move { x, y } } else if here { .Up { x, y } } else { .Cancel }
+    w.input_with(mut a, event, { a, mut v =>
+        zonu.draw(a, mut v)
+        zonu.quick_view.hotkey(mut v)
+    }, { mut a, move msg, move c =>
+        let cmds = move c
+        a.update(move msg, mut cmds)
+        cmds
+    })
+    true
+}

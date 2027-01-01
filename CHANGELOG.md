@@ -19,6 +19,7 @@ Zonu was called Ding until 0.1.0. What that version had is in
   what is in the Trash comes back out that way.
 - To-dos planned for later can be dragged into order too, by themselves or together with others.
 - Drop text, web links or mail on an open to-do to add them to the note. Drop them on the checklist to add steps instead.
+- Drag to-dos or a project from the sidebar into another app to copy them as plain text.
 - ⌥↑ and ⌥↓ go to the first and last to-do, ⌥⌘↑ and ⌥⌘↓ move to-dos to the top or bottom, and ⌘A picks the section before
   the whole page.
 - ⌘L shows the selected to-do in its project or area.

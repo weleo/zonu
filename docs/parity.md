@@ -109,11 +109,12 @@ finishing, moving and deleting projects and areas is still missing; [the compari
 
 To-dos, projects and what is in the Trash can be dropped on every place in the sidebar that has a meaning for them. Text,
 links, messages and files from other apps become new to-dos where they are let go, or in the Inbox when dropped on the Dock
-icon. Copied to-dos keep everything when they are pasted, and Move Here moves them instead. Of
+icon. On an open to-do, words and links go at the end of the note or checklist, and files attach as on a closed row.
+To-dos and a single project from the sidebar can be dragged into another app as text. Copied to-dos keep everything
+when they are pasted, and Move Here moves them instead. Of
 [this part](parity/specs/17-drag-and-drop.md), still missing are: opening a list by waiting over it during a drag, drops on a
 day in Upcoming, between Today and This Evening and under headings, dragging headings to another project, picking several
-lines in the sidebar, dropping to-dos on a tag and tags on a to-do, dropping text into an open to-do, dragging out as text,
-and swipes.
+lines in the sidebar, dropping to-dos on a tag and tags on a to-do, dragging headings out as text, and swipes.
 
 ## Sources
 
