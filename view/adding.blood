@@ -1,0 +1,166 @@
+/// The Add button of the toolbar in hand: where a new to-do would go, and the gap that opens there. Nothing is made
+/// before the button is let go over such a place.
+namespace zonu.adding
+
+pub struct Held {
+    pub x: f32
+    pub y: f32
+    /// The place under the pointer, once `follow` has looked.
+    pub to: Option<zonu.card.Target> = .None
+    /// What lights up there, in points of the window. In the list a gap opens instead.
+    pub lit: ui.Rect = ui.Rect.zero()
+    pub page: u64 = 0
+    pub dropped: bool = false
+    pub checked: bool = false
+    /// Escape was pressed. The button is only waiting to be let go.
+    pub gone: bool = false
+    pub at_ns: u64 = 0
+}
+
+pub fn button() -> ui.Id { zonu.access.tools().child("add") }
+
+/// The way into the Inbox when the sidebar is hidden or far away.
+fn corner() -> ui.Id { ui.key("root").child("inbox").child("box") }
+
+/// What the button says while it is pressed. One that hardly moved was clicked.
+fn drag(a: zonu.App, e: ui.DragEvent) -> Option<zonu.Msg> {
+    let far = a.card_layout.add is .Some(_) || std.f32.abs(e.dx) + std.f32.abs(e.dy) > 6.0
+    match e.kind {
+        .Start => .None
+        .Move => if far { .Some(zonu.Msg.Card { act: .Hold { x: e.x, y: e.y } }) } else { .None }
+        .End => if far { .Some(zonu.Msg.Card { act: .LetGo { x: e.x, y: e.y } }) } else { .Some(zonu.Msg.Card { act: .New }) }
+        .Cancel => .Some(zonu.Msg.Card { act: .GiveUp })
+    }
+}
+
+/// Finds the place under the pointer and scrolls near the ends of the list. Called between two frames.
+pub fn follow(mut a: zonu.App, mut w: ui.Scene<zonu.Msg>) -> bool {
+    let .Some(h) = a.card_layout.add else { return false }
+    if !(a.popup is .None) || !h.dropped && w.drag_id() != button() {
+        a.card_layout.add = .None
+        return true
+    }
+    if h.gone { return false }
+    let now = w.now_ns
+    let page = a.rows_id()
+    let moved = false
+    if !h.dropped && !over(w, zonu.access.tools(), h) && !over(w, corner(), h) && over(w, page, h) &&
+        w.rect_of(page) is .Some(view) && w.scroll_range_of(page) is .Some(range) {
+        // After a pause the first step is a small one.
+        let spent = std.num.min(now - std.num.min(h.at_ns, now), 33_000_000).to_f32() / 1_000_000_000.0
+        let by = zonu.sidebar.creep(ui.Rect { h: view.h - zonu.look.TOOLS_GAP, ..view }, h.y) * spent
+        if by != 0.0 && w.eph.scroll_by(page, by, range.most, now) { moved = true }
+    }
+    let (to, lit) = under(a, w, h)
+    // A redraw can put a different row at the very same coordinates. Never transfer a release to it.
+    if a.place_key() != h.page || h.dropped && to != h.to || h.to is .Some(at) && !a.can_gap(at) {
+        a.card_layout.add = if h.dropped { .None } else { .Some(Held { gone: true, ..h }) }
+        return true
+    }
+    if to != h.to || lit != h.lit { moved = true }
+    a.card_layout.add = .Some(Held { to, lit, checked: h.dropped, at_ns: now, ..h })
+    moved
+}
+
+/// After it was let go: the new to-do, if there was a place for it.
+pub fn landed(mut a: zonu.App) -> Option<zonu.Msg> {
+    if !(a.card_layout.add is .Some(h) && h.checked) { return .None }
+    .Some(.Card { act: .Land { seq: a.card_layout.add_seq } })
+}
+
+fn over(w: ui.Scene<zonu.Msg>, id: ui.Id, h: Held) -> bool { w.rect_of(id) is .Some(r) && zonu.holds(r, h.x, h.y) }
+
+fn under(a: zonu.App, w: ui.Scene<zonu.Msg>, h: Held) -> (Option<zonu.card.Target>, ui.Rect) {
+    let none: (Option<zonu.card.Target>, ui.Rect) = (.None, ui.Rect.zero())
+    if over(w, zonu.access.tools(), h) { return none }
+    if w.rect_of(corner()) is .Some(r) && zonu.holds(r, h.x, h.y) { return (.Some(.Place { to: .List { id: zonu.INBOX } }), r) }
+    if w.rect_of(zonu.sidebar.rows()) is .Some(side) && zonu.holds(side, h.x, h.y) {
+        for l in a.book.lists {
+            if w.rect_of(zonu.sidebar.list_row(l.id)) is .Some(r) && zonu.holds(r, h.x, h.y) { return placed(a, .List { id: l.id }, r, side) }
+        }
+        for p in zonu.BUILTINS {
+            if w.rect_of(zonu.sidebar.smart_row(p)) is .Some(r) && zonu.holds(r, h.x, h.y) { return placed(a, p, r, side) }
+        }
+        return none
+    }
+    let .Some(page) = w.rect_of(a.rows_id()) else { return none }
+    if !zonu.holds(page, h.x, h.y) || !a.can_add() { return none }
+    (gap(a, h.to, w.scroll_of(a.rows_id()) + h.y - page.y - zonu.look.MARGIN), ui.Rect.zero())
+}
+
+fn placed(a: zonu.App, to: zonu.Place, r: ui.Rect, side: ui.Rect) -> (Option<zonu.card.Target>, ui.Rect) {
+    if a.can_insert(.Place { to }) { (.Some(.Place { to }), zonu.drops.common(r, side)) } else { (.None, ui.Rect.zero()) }
+}
+
+/// The place between two rows that is nearest to `y`, counted from the top of the list. It goes by the rows as they stand
+/// without the gap, and within the gap nothing changes, so that opening it never moves it.
+fn gap(a: zonu.App, now: Option<zonu.card.Target>, at: f32) -> Option<zonu.card.Target> {
+    let y = at
+    let shown = zonu.rows.layout(a, a.page_sections(), [], true)
+    if shown.rows.find_index({ r => r.kind is .Gap }) is .Some(i) {
+        let top = shown.rows[i].top
+        if y >= top && y < shown.end(i) { return now }
+        if y >= top { y -= shown.end(i) - top }
+    }
+    let p = zonu.rows.layout(a, a.page_sections(), [], false)
+    let best: Option<u64> = .None
+    let least: f32 = 0.0
+    for i in 0..p.rows.len() {
+        if !(p.rows[i].kind is .Todo | .Card) { continue }
+        let away = std.f32.max(std.f32.max(p.rows[i].top - y, y - p.end(i)), 0.0)
+        if best is .None || away < least { best = .Some(i); least = away }
+    }
+    let to: zonu.card.Target = if best is .Some(i) { .Row { id: p.id(a, p.rows[i]), below: y > (p.rows[i].top + p.end(i)) / 2.0 } }
+        else if a.place is .Deadlines { return .None } else { .Page }
+    if a.can_gap(to) { .Some(to) } else { .None }
+}
+
+/// The empty place in the list, as wide as a row.
+fn slot(a: zonu.App, mut v: ui.View<zonu.Msg>) {
+    let ink = a.colors.brand()
+    let st = v.style(ui.Style { bg: .Some(ink.with_alpha(if a.colors.dark { 0.1 } else { 0.14 })), border_w: 2.0, border: .Some(ink), radius: zonu.look.ROUND })
+    v.rect("gap", ui.Box { h: zonu.look.fixed(zonu.look.ROW_H), style: st })
+    v.decorative()
+}
+
+/// Above everything else: what lights up, the way into the Inbox, and the new to-do at the pointer.
+pub fn draw(a: zonu.App, mut v: ui.View<zonu.Msg>, height: f32) {
+    let .Some(h) = a.card_layout.add else { return }
+    if h.gone { return }
+    let ink = a.colors.brand()
+    let away = ui.Insets { left: a.side_w() + zonu.look.MARGIN, top: height - zonu.look.TOOLS_GAP - zonu.look.TOOLS_H, right: 0.0, bottom: 0.0 }
+    floating(mut v, "inbox", away, { mut v =>
+        let st = v.style(ui.Style {
+            overlay: true, blocks_input: false, transition: .Snap, bg: .Some(a.colors.float()), radius: zonu.look.ROUND, pad: ui.Insets.xy(12.0, 0.0)
+            border_w: 1.0, border: .Some(a.colors.veil(0.1)), shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.3
+        })
+        v.row("box", ui.Box { w: .Hug, h: zonu.look.fixed(zonu.look.TOOLS_H), gap: zonu.look.NEAR, align: .Center, style: st }) { mut v =>
+            zonu.look.symbol(mut v, "i", "tray", 14.0, ink)
+            v.text("t", a.lang.inbox(), v.style(ui.Style { font: zonu.look.BODY, color: .Some(a.colors.ink()) }))
+        }
+    })
+    if h.lit.w > 0.0 {
+        floating(mut v, "into", ui.Insets { left: h.lit.x, top: h.lit.y, right: 0.0, bottom: 0.0 }, { mut v =>
+            let st = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap, bg: .Some(ink.with_alpha(if a.colors.dark { 0.1 } else { 0.14 })), border_w: 2.0, border: .Some(ink), radius: zonu.look.ROUND })
+            v.rect("box", ui.Box { w: zonu.look.fixed(h.lit.w), h: zonu.look.fixed(h.lit.h), style: st })
+        })
+    }
+    floating(mut v, "adding", ui.Insets { left: std.f32.max(h.x + 10.0, 0.0), top: std.f32.max(h.y + 10.0, 0.0), right: 0.0, bottom: 0.0 }, { mut v =>
+        // Paler where it can't go.
+        let pill = v.style(ui.Style {
+            overlay: true, blocks_input: false, transition: .Snap, bg: .Some(zonu.look.rgb(zonu.look.PURPLE)), opacity: if h.to is .Some(_) { 1.0 } else { 0.6 }
+            radius: 14.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 13.0, bottom: 0.0 }, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.25
+        })
+        v.row("pill", ui.Box { w: .Hug, h: zonu.look.fixed(28.0), gap: 6.0, align: .Center, style: pill }) { mut v =>
+            zonu.look.symbol(mut v, "i", "plus", 12.0, zonu.look.white(1.0))
+            v.text("t", a.lang.menu_new_todo(), v.style(zonu.look.label_style(13.0, ui.FACE_SEMIBOLD, zonu.look.white(1.0))))
+        }
+    })
+}
+
+@inline
+fn floating(mut v: ui.View<zonu.Msg>, key: str, pad: ui.Insets, inside: (mut ui.View<zonu.Msg>) -> ()) {
+    let at = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap, pad })
+    v.col(key, ui.Box { w: .Fill, h: .Fill, style: at }) { mut v => inside(mut v) }
+    v.decorative()
+}
