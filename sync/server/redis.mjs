@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto'
-import { MAX } from '../js/wire.mjs'
+import { hash, randomUUID } from 'node:crypto'
+import { setTimeout as pause } from 'node:timers/promises'
+import { MAX, hex, random } from '../js/wire.mjs'
 
 // One timestamp per bucket: the instant it will next be full. Charge in
 // order so an exhausted IP can't create keys for arbitrarily many books.
@@ -16,34 +17,66 @@ for i, key in ipairs(KEYS) do
 end
 return 0`
 
+const channel = 'zonu-v1'
+
 // Check both sets before writing either. Use one clock across instances.
 // A renewal (no capacities) may never recreate an expired or released id.
+// An id starts with the listener's name within this book. Whoever comes back under the same name
+// tells its old stream to end. That one is marked, so that it can't renew, and still counts until
+// it has closed and released. 2 means that there may be room as soon as it has.
+// Asking again ends nobody, and gives way to any later attempt of the same listener. The last
+// key names the latest.
 const lease = `
 local time = redis.call('TIME')
 local now = time[1] * 1000 + math.floor(time[2] / 1000)
 local ttl = tonumber(ARGV[1])
 local id = ARGV[2]
-for i, key in ipairs(KEYS) do
-  if #ARGV == 2 then
+local again = ARGV[3]
+local sets = {unpack(KEYS)}
+local latest = again and table.remove(sets)
+if not again then
+  for _, key in ipairs(sets) do
     if tonumber(redis.call('ZSCORE', key, id) or '0') <= now then return 0 end
-  else
-    redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
-    if redis.call('ZCARD', key) >= tonumber(ARGV[i+2]) then return 0 end
+  end
+else
+  if again == '0' then redis.call('SET', latest, id, 'PX', ttl)
+  elseif redis.call('GET', latest) ~= id then return 0 end
+  for _, key in ipairs(sets) do redis.call('ZREMRANGEBYSCORE', key, '-inf', now) end
+  local full = 0
+  for _, member in ipairs(redis.call('ZRANGE', sets[1], 0, -1)) do
+    if string.sub(member, 1, 33) == string.sub(id, 1, 33) then
+      full = 2
+      if again == '0' then
+        local old = string.sub(member, 1, #id)
+        redis.call('PUBLISH', '${channel}', string.sub(sets[1], -64) .. ':' .. old)
+        for _, key in ipairs(sets) do
+          local score = redis.call('ZSCORE', key, old)
+          if score then
+            redis.call('ZADD', key, score, old .. ':old')
+            redis.call('ZREM', key, old) -- Last, as an empty set would lose its expiry.
+          end
+        end
+      end
+    end
+  end
+  for i, key in ipairs(sets) do
+    if redis.call('ZCARD', key) >= tonumber(ARGV[i+3]) then return full end
   end
 end
-for _, key in ipairs(KEYS) do
+for _, key in ipairs(sets) do
   redis.call('ZADD', key, now + ttl, id)
   redis.call('PEXPIRE', key, ttl)
 end
 return 1`
 
 const release = `
-for _, key in ipairs(KEYS) do redis.call('ZREM', key, ARGV[1]) end
+for _, key in ipairs(KEYS) do redis.call('ZREM', key, ARGV[1], ARGV[1] .. ':old') end
 return 1`
 
-const channel = 'zonu-v1'
 const message = 'message,' + channel + ','
 const timeout = 5000
+// How long to wait for the old stream of the same listener to end, if there is no room before that.
+const waits = [0, 50, 100, 200, 400, 800]
 const keepalive = 120000
 
 export class Redis {
@@ -78,17 +111,33 @@ export class Redis {
       ...buckets.flatMap(([, capacity, rate]) => [capacity, rate]))
   }
 
-  async acquire(buckets, leaseMs) {
-    const id = randomUUID()
+  // `listener` is 32 hex digits, or missing for somebody who never takes over a place.
+  async acquire(buckets, leaseMs, listener = hex(random(16)), signal) {
+    // The IP set is shared by many books. Only the same book (first bucket) can replace a listener.
+    const owner = hash('sha256', buckets[0][0] + ':' + listener).slice(0, 32)
+    const id = owner + ':' + randomUUID()
     const keys = buckets.map(([key]) => 'zonu:v1:live:' + key)
-    const claim = (...capacities) => this.command('EVAL', lease, keys.length, ...keys, leaseMs, id, ...capacities)
-    const ok = await claim(...buckets.map(([, capacity]) => capacity))
-    if (!ok) return null
-    if (ok !== 1) throw new Error('Invalid Redis lease')
-    return {
-      renew: async () => await claim() === 1,
-      release: () => this.command('EVAL', release, keys.length, ...keys, id)
+    const latest = 'zonu:v1:latest:' + owner
+    const claim = again => this.command('EVAL', lease, keys.length + 1, ...keys, latest, leaseMs, id, again,
+      ...buckets.map(([, capacity]) => capacity))
+    const renew = () => this.command('EVAL', lease, keys.length, ...keys, leaseMs, id)
+    const giveBack = () => this.command('EVAL', release, keys.length, ...keys, id)
+    try {
+      let ok
+      for (const ms of waits) {
+        if (ms) await pause(ms, undefined, { signal })
+        ok = await claim(ms ? 1 : 0)
+        if (ok !== 2) break
+      }
+      if (ok === 0 || ok === 2) return null
+      if (ok !== 1) throw new Error('Invalid Redis lease')
+    } catch (err) {
+      // Redis may have granted both places even if the reply never arrived.
+      // Only this attempt's id is removed. Expiry covers a late claim or a failed release.
+      await giveBack().catch(() => {})
+      throw err
     }
+    return { id, renew: async () => await renew() === 1, release: giveBack }
   }
 
   publish(book, head) {
@@ -147,10 +196,11 @@ export class Redis {
             continue
           }
           if (!subscribed || !data.startsWith(message)) continue
-          const match = data.slice(message.length).match(/^([0-9a-f]{64}):(deleted|\d{1,20})$/)
+          const match = data.slice(message.length).match(/^([0-9a-f]{64}):(deleted|\d{1,20}|[0-9a-f]{32}:[0-9a-f-]{36})$/)
           if (!match) continue
-          const head = match[2] === 'deleted' ? null : BigInt(match[2])
-          if (head === null || head <= MAX) books.get(match[1])?.forEach(notify => notify(head))
+          // The id of a stream that has to end stays a string.
+          const head = match[2] === 'deleted' ? null : match[2].includes(':') ? match[2] : BigInt(match[2])
+          if (typeof head !== 'bigint' || head <= MAX) books.get(match[1])?.forEach(notify => notify(head))
         }
       }
     } catch {
