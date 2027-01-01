@@ -1764,7 +1764,7 @@ was refused and all eight received the next change. Closing them released all pl
 
 After deployment, use a **scratch sync host with its own stores** and the trial limits. From the repository root run
 
-    node sync/bench/snapshot.mjs --scratch https://SCRATCH-SYNC-HOST
+    node sync/bench/snapshot.mjs --scratch https://sync.zo.nu
 
 The script makes its own Sync ID and uses the public API. It makes about 5,000 requests and sends about 90 MiB.
 It fills the book, checks that one more change gets 507 and uploads 4,096 parts of 8 KiB each. It times just the
@@ -1778,13 +1778,14 @@ Repeat it on the intended Neon size to measure the hosted path.
 
 ### Check a deployed server
 
+Both trials only run against sync.zo.nu. Another scratch host needs `--allow-host HOST` as well, and the website is always refused.
 `sync/bench/live.mjs` tries what the local doubles can't answer, on the same scratch host. Each check is a command of its own, and all
 but `edits` can run side by side:
 
-    node sync/bench/live.mjs --scratch https://SCRATCH-SYNC-HOST slots      # reconnects, a ninth listener, leaving early
-    node sync/bench/live.mjs --scratch https://SCRATCH-SYNC-HOST hold       # one stream through six renewals, 200 seconds
-    node sync/bench/live.mjs --scratch https://SCRATCH-SYNC-HOST edits      # 50 edits from one device to another
-    node sync/bench/live.mjs --scratch https://SCRATCH-SYNC-HOST refusals   # unsigned and badly signed requests, and headers
+    node sync/bench/live.mjs --scratch https://sync.zo.nu slots      # reconnects, a ninth listener, leaving early
+    node sync/bench/live.mjs --scratch https://sync.zo.nu hold       # one stream through six renewals, 200 seconds
+    node sync/bench/live.mjs --scratch https://sync.zo.nu edits      # 50 edits from one device to another
+    node sync/bench/live.mjs --scratch https://sync.zo.nu refusals   # unsigned and badly signed requests, and headers
 
 From one Mac over the Atlantic to Frankfurt on 1 January 2027 an edit was on the other device after 390 ms (median) and 699 ms (p95). Committing
 a full snapshot took 344 ms, its retry 165 ms.

@@ -6,12 +6,12 @@ import * as api from '../js/api.mjs'
 import { Client } from '../js/client.mjs'
 import { id, random } from '../js/wire.mjs'
 import { defaults } from '../server/handler.mjs'
+import { scratch } from './target.mjs'
 
-const target = URL.parse(process.argv[3])
-if (process.argv.length !== 4 || process.argv[2] !== '--scratch' || !target ||
-    target.href !== target.origin + '/' ||
-    !(target.protocol === 'https:' || (target.protocol === 'http:' && target.hostname === '127.0.0.1'))) {
-  console.error('Usage: node sync/bench/snapshot.mjs --scratch https://SCRATCH-SYNC-HOST')
+const target = scratch(process.argv.slice(2), true)
+if (!target || target.rest.length) {
+  console.error('Usage: node sync/bench/snapshot.mjs --scratch https://sync.zo.nu\n' +
+    'Another scratch host also needs --allow-host HOST.')
   process.exit(2)
 }
 

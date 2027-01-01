@@ -1,5 +1,5 @@
 // Checks on a deployed sync server that the local doubles can't answer. Scratch data only.
-// node sync/bench/live.mjs --scratch https://HOST slots|hold|edits|refusals [seconds or edits]
+// node sync/bench/live.mjs --scratch https://sync.zo.nu slots|hold|edits|refusals [seconds or edits]
 // Each check stands alone, so they can run at the same time. Time edits without the others.
 import assert from 'node:assert/strict'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -7,27 +7,31 @@ import { Client } from '../js/client.mjs'
 import { sign } from '../js/auth.mjs'
 import * as api from '../js/api.mjs'
 import { hex, id, random, utf8 } from '../js/wire.mjs'
+import { scratch } from './target.mjs'
 
-const [flag, address, check, amount] = process.argv.slice(2)
-const target = URL.parse(address)
+const target = scratch(process.argv.slice(2))
+const [check, amount] = target?.rest ?? []
 const checks = { slots, hold, edits, refusals }
-if (flag !== '--scratch' || target?.protocol !== 'https:' || target.href !== target.origin + '/' || !checks[check]) {
-  console.error('Usage: node sync/bench/live.mjs --scratch https://SCRATCH-SYNC-HOST slots|hold|edits|refusals [N]')
+if (!Object.hasOwn(checks, check ?? '')) {
+  console.error('Usage: node sync/bench/live.mjs --scratch https://sync.zo.nu slots|hold|edits|refusals [N]\n' +
+    'Another scratch host also needs --allow-host HOST.')
   process.exit(2)
 }
 const say = (...args) => console.log(check + ':', ...args)
 const ms = n => Math.round(n) + ' ms'
 const since = start => performance.now() - start
 const secret = random(16)
-const device = () => Client.create(target.origin, secret)
-
-// Under the device's own name, so that it takes over a place it left behind.
-const stream = (client, signal) => client.request('events', 'GET', undefined, signal, { 'Zonu-Listener': client.listener })
+// Each device has a name of its own, and sends it with every request, whatever its client does.
+function device(key = secret) {
+  const name = id()
+  const transport = (url, init) => fetch(url, { ...init, headers: { ...init.headers, 'Zonu-Listener': name } })
+  return Client.create(target.origin, key, { transport })
+}
 
 // One listener that has its place and has heard the server.
 async function listen(client) {
   const stop = new AbortController()
-  const res = await stream(client, AbortSignal.any([stop.signal, AbortSignal.timeout(30000)]))
+  const res = await client.request('events', 'GET', undefined, AbortSignal.any([stop.signal, AbortSignal.timeout(30000)]))
   const reader = res.body.getReader()
   assert.equal((await reader.read()).done, false)
   return { close() { reader.read().catch(() => {}); stop.abort() } }
@@ -43,7 +47,7 @@ async function room(devices, most = 15000) {
   }
   return { open, took: since(start) }
 }
-const devices = n => Promise.all(Array.from({ length: n }, device))
+const devices = (n, key) => Promise.all(Array.from({ length: n }, () => device(key)))
 
 async function removed(client) {
   for (let left = 3; ; left--) {
@@ -78,7 +82,7 @@ async function slots() {
   const refused = await listen(ninth).then(() => assert.fail('a ninth listener got in'), err => err)
   assert.equal(refused.status, 429)
   assert.equal(refused.retryAfter, 15000)
-  const apart = await listen(await Client.create(target.origin, random(16)))
+  const apart = await listen(await device(random(16)))
   say('a ninth at the same time got 429, another book did not')
   apart.close()
   open.pop().close()
@@ -88,13 +92,12 @@ async function slots() {
 
   // Vercel doesn't always tell the Function about a device that left before the answer. Its next
   // connection has to take the place over. Bursts make that likely, so leave 3 times 16 at once.
-  const key = random(16)
-  const [unlucky, ...others] = await Promise.all(Array.from({ length: 8 }, () => Client.create(target.origin, key)))
+  const [unlucky, ...others] = await devices(8, random(16))
   let left = 0
   for (let round = 0; round < 3; round++) {
     await Promise.all(Array.from({ length: 16 }, async (_, i) => {
       try {
-        const res = await stream(unlucky, AbortSignal.timeout(80 + i * 20))
+        const res = await unlucky.request('events', 'GET', undefined, AbortSignal.timeout(80 + i * 20))
         await res.body.cancel()
       } catch (err) { if (!err.status) left++ }
     }))
