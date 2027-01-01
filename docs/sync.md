@@ -962,9 +962,8 @@ But only what this device *knew* can be undone:
 So the app can't promise "everything as on Monday, everywhere". It says that the restore also changes the other devices, and that
 what they add later still arrives. What the Mac had before is in the copy **Before restore**.
 
-The comparison runs right after the restore, before the next edit. The restored book would hand out numbers again that the sync
-file already knows, so restoring keeps `next_id` at least as high as in the book it replaces, and comparing raises it above all numbers
-that sync knows.
+Restoring keeps `next_id` at least as high as in the book it replaces, so something added straight away gets a fresh
+number. Comparing raises it above all numbers that sync knows.
 
 ### Not deleting everything by mistake
 
@@ -1005,8 +1004,17 @@ numbers of “Work” and “Tuesday”, even the same creation minute. “For w
 What if somebody next puts back a copy from when that number still meant “Tuesday”? Its counter alone would let
 “Tuesday” take edits to “New”. So the numbering has a random local name, kept in `sync_numbers.name` and the sync
 file. Joining or going back past numbers already given out starts a new numbering. For another numbering or a file
-without the field, **Send** works like **Join**. **Restore from Backup** in the running app keeps both sets of items
-separate in that case. Even two identical to-dos may have swapped titles since the backup. Something may be there twice.
+without the field, **Send** works like **Join**. Something may be there twice.
+
+**Restore from Backup** in the running app replaces the book. When sync starts, the numbers already in the book
+still fit, including those in backups from before sync. The sync file remembers how far each earlier numbering
+still fits. Going back past a number shortens that range for all of them. Even two to-dos that swapped titles
+keep their own notes. Restoring a backup of nine to-dos after adding a tenth leaves nine on both devices.
+**Before restore** brings back the tenth.
+
+Only if the backup uses a number that may now mean something else do we keep the two uses separate from that
+point on. For an unknown numbering, that can be the first number after the Inbox. A new to-do typed just after
+the restore is already past the numbers sync knows and doesn't count as a reuse.
 
 If somebody puts the whole folder back, goes on working and syncing, then puts back only a newer
 `zonu.json` from before that restore, the same name can cover two uses of a number and an edit can land on the wrong thing.
