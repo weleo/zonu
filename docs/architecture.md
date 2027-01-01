@@ -163,6 +163,11 @@ Not covered: what is being composed in a search or a date, which isn't saved any
   what is being typed: the same title, note, subtask or reminder, or anything in a new to-do whose first field wasn't left yet. That can't be told from typing, so ⌘Z
   takes it back with the typing. Whoever writes from outside therefore goes through `App.take_over`, which makes it a step of its own, or calls
   `App.end_history` right after the change. Both end the typing first or with it, also in the middle of a word.
+- What Zonu does by itself is no step. The history knows the cases there are: reminders that went off, the marks of a new day (`History.new_day`) and what goes to
+  the Logbook by the clock or the setting (`History.sent`). Anything else ends the history at once, in `App.end_turn`. So a repeat that makes its next to-do by the
+  clock will take ⌘Z away for what came before. To see it: delete a copy, let the clock make the next one, press ⌘Z. The next to-do stays, nothing is lost.
+  What a completion makes in the same message is part of that step and comes and goes with it.
+- After ⌘Z on Log Completed the clock may log the same to-dos again, for example on a new day. Then there is nothing left to redo, and Redo goes.
 - Comments that weren't sent are kept as long as undo can lead to their to-do. There is no limit to their length.
 - `view/fields_tests.blood` leaves Quick Add only by its window, sends comments without a real Return, and leaves out the field of Find.
 
@@ -176,7 +181,9 @@ Not covered: what is being composed in a search or a date, which isn't saved any
 4. Add the message to `edits` in `core/random_tests.blood` and a new name to `WHATS` in `core/undo_tests.blood`. Both are then tried in
    made-up books. If you forget, "every action can be taken back and brought back" prints what is missing. If you called it `.Look` and it
    changes something, `tell` stops the test that sends it.
-5. A test of your own: `tell(mut a, .Star { id: 2 })`, `tell(mut a, .Past { act: .Back })`, `assert a.book.same(before)`, and
+5. Does it let Zonu change to-dos later by itself, like a repeat or an import that polls? With a message, sort that as `.Own`. Without one, call
+   `a.end_history()` right after the change. Both end the history, and the random tests accept that after a `.Tick`.
+6. A test of your own: `tell(mut a, .Star { id: 2 })`, `tell(mut a, .Past { act: .Back })`, `assert a.book.same(before)`, and
    `assert a.past.next(true) == .Some(.Star)` for the name.
 
 ## Rules
