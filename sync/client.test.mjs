@@ -444,6 +444,7 @@ test('silent SSE reconnects, pulls on each connection and periodically', {timeou
   const pulls = []
   let streams = 0
   async function transport(url, {signal}) {
+    signal?.throwIfAborted() // As fetch does. On a busy Mac the time can be up before this.
     if (url.endsWith('/events')) {
       streams++
       return new Response(new ReadableStream({
