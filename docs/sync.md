@@ -485,13 +485,10 @@ Nobody can tell from such an id where it came from. So the next one names the to
 That the next one is *there* (`alive`) is an edit, because somebody ticked something off. If somebody changed the next one before
 sync looked at it for the first time, whatever differs from what completing gives is theirs, **and nothing else is**: a comment
 doesn't make the title an edit, nor does a finished subtask make its name one. The one before may have been changed as well by then.
-The fingerprint `made` tells what the next one was like at first, if there are up to ten differences. Beyond that, and if the
-same thing was changed in both at once, all that differs counts as theirs.
-
-**Before switching sync on**, let more than ten be told apart. Until then an old note can win: on the Mac somebody changes the note of
-Monday's, ticks it off, changes more than ten things in next Monday's, all before sync has looked once, and then chooses **Send**.
-The note in next Monday's counts as an edit then, and wins over what the iPhone wrote there. For that, `made` has to hold a fingerprint
-for each part instead of one for all.
+So the next one remembers what was copied into it: `copied` has a fingerprint of each field, subtask and file, and the tags. It
+stays on the device. Whatever fits its fingerprint is a copy, and everything else is an edit, however many there are and whatever
+happened to the one before. If the app changes something everywhere, like deleting a tag, the fingerprint goes along. A next one
+that an older Zonu made has none. There, all that differs from what completing the one before gives now counts as an edit.
 
 The first time, the device writes only what is set. The id can also come up a second time: tick off, delete the next one, reopen,
 take out a subtask, tick off again. The deleted next one then comes back to life. The device writes what is different, over edits as
@@ -898,6 +895,7 @@ The person has to make that change again. The question after a third file theref
 | Whether a folder is open | Opening one on the phone shouldn't open it on the Mac |
 | To-do `reminded` | Each device rings by itself. One that receives a reminder already past stays quiet, as today |
 | `made` | It contains local numbers. Each device [sets it for itself](#repeating-to-dos) |
+| `copied` | The same. Only the device that made the next one needs it, [when it first looks](#repeating-to-dos) |
 | `starter` | The mark of an example. It only matters before the first upload |
 | `version`, `next_id`, all local numbers | Bookkeeping |
 | The Inbox's name | Follows the device's language |
@@ -1731,7 +1729,7 @@ every change and devices that check it, and a separate key for each list an agen
 - **iPhone:** the same engine. Background time is short there, so the pull on opening counts most.
 - **Web:** the JavaScript codec, a place for the number in the browser, and an honest word about trusting the page.
 - **Before enabling sync**, fix [a second deletion in the same minute](#edit-against-delete) for projects and to-dos,
-  [an older file put back by hand](#not-deleting-everything-by-mistake) and [more than ten changes before the first look](#repeating-to-dos).
+  and [an older file put back by hand](#not-deleting-everything-by-mistake).
 - **Server:** [the plain module, the adapters for Neon and Redis, and the entry points](#portable-in-code), limits, spending caps, [what has to be
   tried first](#before-a-public-server), monitoring without content.
 - **Text:** the README's Privacy section, the website's privacy page, [data-format.md](data-format.md). IP addresses are

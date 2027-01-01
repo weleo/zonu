@@ -97,6 +97,7 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | To-do, list | `template` | The `id` of the template it was made from |
 | To-do | `fresh` | `"Yes"`: it came into Today by itself and nobody has looked at it yet |
 | To-do | `starter` | Only in the examples of a fresh book: a fingerprint of the example as Zonu made it. While it still fits, nobody has touched it, and it is left out when this Mac joins a [sync number](sync.md) that already has a book. Files from before this field have none, and there nothing is taken for an example |
+| To-do | `copied` | Only in a to-do that completing a repeating one made: what was copied into it. `fields`: each a name and a fingerprint, like `"title 1a2b3c4d"`, without the empty ones. `tags`: their `id`s. `steps` and `files`: each with `id` and the fingerprints `name` and `path`. `at`: its `created`; if that differs, all of it is ignored. Sync tells by it what somebody changed. Missing in files from before this field |
 | Subtask | `canceled` | `"Yes"`, with `done` set as well |
 | List | `note`, `due`, `remind`, `reminded`, `created`, `done_at`, `repeat` | As in a to-do. `reminded` is `"Yes"` or missing. `done_at` says when a project was finished |
 | List | `loose` | `"Yes"`: it holds to-dos in no project. With a folder they belong directly to that area. The one loose list with `folder: 0` holds those that have left the Inbox and belong to no area. 0.3.0 shows it as an ordinary list |

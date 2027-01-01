@@ -1,0 +1,137 @@
+/// What completing a repeating to-do copied into the next one, part by part. Sync has to know which parts of that one somebody
+/// changed since, and which are only copies. The one before doesn't tell, as it may have been changed as well.
+///
+/// It holds a fingerprint of each part rather than the part, or every long note would be in the file once more. `made` is
+/// one for all of it, and says whether reopening the one before takes this one away again.
+namespace zonu
+
+@derive(Eq, std.Json, std.JsonSchema)
+pub struct Copied {
+    /// Each with its name and its fingerprint. Those that were empty aren't in here.
+    pub fields: Vec<str> = []
+    /// When the to-do was made. An older Zonu copies what it doesn't know into the next one, and there this isn't true.
+    pub at: i64
+    pub tags: Vec<u64> = []
+    pub steps: Vec<zonu.CopiedPart> = []
+    pub files: Vec<zonu.CopiedPart> = []
+}
+
+/// A subtask or a file.
+@derive(Eq, std.Json, std.JsonSchema)
+pub struct CopiedPart {
+    pub name: str
+    pub id: u64
+    @std.Json(omit_empty)
+    pub path: Option<str> = .None
+}
+
+/// One thing in which a next one isn't what was copied. `id` is the number of a tag, subtask or file.
+@derive(Copy, Eq)
+pub struct Edit {
+    pub what: zonu.Part
+    pub id: u64 = 0
+    /// Whether the copy had this tag, subtask or file, so that it was taken out.
+    pub had: bool = false
+}
+
+/// As finely as sync merges it.
+@derive(Copy, Eq)
+pub enum Part {
+    Title, Starred, Note, Due, Remind, When, Home, Heading
+    Repeat, Anchor
+    Rule, Days, From, Ends, Sets, Paused, Moved
+    TagIn, TagOrder
+    StepIn, StepTitle, StepState, StepOrder
+    FileIn, FileName, FilePath, FileOrder
+}
+
+/// Eight digits are enough: if two parts are ever taken for the same one, one edit counts as a copy.
+priv fn short(s: str) -> str { std.enc.hex_32(std.hash.blake3(std.bytes.of_str(s)))[0..8].clone() }
+
+/// The names and what the fingerprints are made from are in files, so they stay as they are.
+priv fn Todo.fields(t: zonu.Todo) -> Vec<(zonu.Part, str, str)> {
+    let r = t.rule.clone() ?? zonu.Rule {}
+    let (repeat, anchor) = if t.repeat is .Some(x) { ("${std.json.encode(x.every)} ${x.n}", x.anchor) } else { ("", 0u8) }
+    [
+        (.Title, "title", t.title.clone()), (.Starred, "starred", "${t.starred}"), (.Note, "note", t.note.clone()), (.Due, "due", std.json.encode(t.due))
+        (.Remind, "remind", std.json.encode(t.remind)), (.When, "when", std.json.encode(t.when)), (.Home, "list", "${t.list}"), (.Heading, "heading", std.json.encode(t.heading))
+        (.Repeat, "repeat", move repeat), (.Anchor, "anchor", "$anchor")
+        (.Rule, "rule", "${t.rule.is_some()}"), (.Days, "on", std.json.encode(r.on)), (.From, "from", std.json.encode(r.from)), (.Ends, "ends", std.json.encode(r.ends))
+        (.Sets, "sets", std.json.encode(r.sets)), (.Paused, "paused", "${r.paused}"), (.Moved, "moved", std.json.encode(r.moved))
+    ]
+}
+
+/// What `t` would be a copy of if it had just been made.
+pub fn Todo.as_copied(t: zonu.Todo) -> zonu.Copied {
+    let blank = zonu.Todo { id: 0, list: 0, title: "" }.fields()
+    let now = t.fields()
+    zonu.Copied {
+        at: t.created, fields: ["${now[k].1} ${short(now[k].2)}" for k in 0..now.len() if now[k].2 != blank[k].2], tags: t.tags.clone()
+        steps: [zonu.CopiedPart { id: s.id, name: short(s.title) } for s in t.steps]
+        files: [zonu.CopiedPart { id: f.id, name: short(f.name), path: .Some(short(f.path)) } for f in t.files]
+    }
+}
+
+/// What was copied into this one, if that is known.
+pub fn Todo.original(t: zonu.Todo) -> Option<zonu.Copied> {
+    match t.copied { .Some(c) if c.at == t.created => .Some(c.clone()), _ => .None }
+}
+
+/// Everything in which `t` isn't what was copied.
+pub fn Todo.edits(t: zonu.Todo, was: zonu.Copied) -> Vec<zonu.Edit> {
+    let now = t.as_copied()
+    let out: Vec<zonu.Edit> = []
+    for (what, name, _) in t.fields() { if now.field(name) != was.field(name) { out.push(zonu.Edit { what }) } }
+    sort_out(now.tags, was.tags, .TagIn, .TagOrder, mut out)
+    sort_out([s.id for s in now.steps], [s.id for s in was.steps], .StepIn, .StepOrder, mut out)
+    for k in 0..t.steps.len() {
+        let s = t.steps[k]
+        let .Some(n) = was.steps.find_index({ y => y.id == s.id }) else { continue }
+        if now.steps[k].name != was.steps[n].name { out.push(zonu.Edit { what: .StepTitle, id: s.id }) }
+        // A copy is open.
+        if s.done || s.canceled is .Some(_) { out.push(zonu.Edit { what: .StepState, id: s.id }) }
+    }
+    sort_out([f.id for f in now.files], [f.id for f in was.files], .FileIn, .FileOrder, mut out)
+    for f in now.files {
+        let .Some(n) = was.files.find_index({ y => y.id == f.id }) else { continue }
+        if f.name != was.files[n].name { out.push(zonu.Edit { what: .FileName, id: f.id }) }
+        if f.path != was.files[n].path { out.push(zonu.Edit { what: .FilePath, id: f.id }) }
+    }
+    out
+}
+
+priv fn Copied.field(c: zonu.Copied, name: str) -> str { c.fields.find({ x => x.starts_with("$name ") }) ?? "" }
+
+/// What is in only one of them, and whether the rest comes in the same order.
+priv fn sort_out(now: [u64], was: [u64], what: zonu.Part, order: zonu.Part, mut out: Vec<zonu.Edit>) {
+    let (here, there) = (zonu.set_of(now), zonu.set_of(was))
+    for id in now { if !there.contains(id) { out.push(zonu.Edit { what, id }) } }
+    for id in was { if !here.contains(id) { out.push(zonu.Edit { what, id, had: true }) } }
+    let x: Vec<u64> = [id for id in now if there.contains(id)]
+    let y: Vec<u64> = [id for id in was if here.contains(id)]
+    if x != y { out.push(zonu.Edit { what: order }) }
+}
+
+/// Changes a field or the tags for a reason that has nothing to do with this to-do, such as a tag that goes everywhere. So it
+/// still counts as nobody's change, and what somebody did change still counts as theirs.
+fn Todo.by_app(mut t: zonu.Todo, change: (mut zonu.Todo) -> ()) {
+    let as_made = t.is_as_made()
+    let .Some(c) = t.original() else {
+        change(mut t)
+        if as_made { t.made = t.imprint() }
+        return
+    }
+    let before = t.as_copied()
+    change(mut t)
+    if as_made { t.made = t.imprint() }
+    let after = t.as_copied()
+    for (_, name, _) in t.fields() {
+        let (old, new) = (before.field(name), after.field(name))
+        if old == new || c.field(name) != old { continue }
+        c.fields.retain { x => !x.starts_with("$name ") }
+        if !new.is_empty() { c.fields.push(move new) }
+    }
+    c.tags.retain { id => after.tags.contains(id) || !before.tags.contains(id) }
+    for id in after.tags { if !before.tags.contains(id) && !c.tags.contains(id) { c.tags.push(id) } }
+    t.copied = .Some(move c)
+}

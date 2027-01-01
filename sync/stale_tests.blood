@@ -451,3 +451,90 @@ test "a to-do planned in the Inbox is the same one in a copy that joins, and sta
         assert b.book.loose_id(0) == .Some(b.book.templates.todos[0].todo.list)
     }
 }
+
+/// Both tick off Monday's. The phone writes in the next one, and the Mac does `here`, all before it looks once. What the next
+/// one is in the end, the same for everybody.
+fn before_a_look(sends: bool, phone: fn(mut zonu.Todo) -> (), here: fn(mut zonu.Book, u64, u64) -> ()) -> zonu.Todo needs { std.r#test.Asserts } fails { NoVault, std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs, Pretend(71) } {
+        let s = Server {}
+        let b = zonu.Book.new()
+        let home = b.add_list("Home")
+        let _ = b.add(zonu.Todo {
+            list: home, due: .Some(MONDAY), repeat: .Some(zonu.Repeat { every: .Week }), note: "old", remind: .Some(MONDAY * 1440 + 600)
+            steps: [zonu.Step { id: 901, title: "one" }, zonu.Step { id: 902, title: "two" }, zonu.Step { id: 903, title: "three" }, zonu.Step { id: 904, title: "four" }]
+            files: [zonu.File { id: 905, name: "file", path: "/file" }], title: "Water", id: 0, created: 29_000_000
+        })
+        b.mend()
+        let x = device("x", move b)?
+        x.done(mut s)?
+        let y = device("y", zonu.Book.new())?
+        y.done(mut s)?
+        y.tick(0)
+        phone(mut y.book.todos[y.nth(1)])
+        y.done(mut s)?
+        // Later than the phone, so whatever counts as an edit here wins.
+        x.now += 600_000
+        let id = x.book.todos[x.nth(0)].id
+        if sends {
+            x.outside({ mut book => here(mut book, id, book.todo_ix(id) ?? 0) })?
+            x.restart()?
+            x.choice = .Send
+        } else { here(mut x.book, id, x.nth(0)) }
+        for _ in 0..3u64 { x.done(mut s)?; y.done(mut s)? }
+        let z = device("z", zonu.Book.new())?
+        z.done(mut s)?
+        assert comparable(z.book) == comparable(x.book) && comparable(z.book) == comparable(y.book) && z.book.todos.len() == 2
+        z.book.todos[z.book.todos.find_index({ t => t.repeat.is_some() && !t.is_done() }) ?? 9].clone()
+    }
+}
+
+test "however many things are changed in a next one before sync looks, what was only copied wins over nothing" {
+    for sends in [false, true] {
+        let t = before_a_look(sends, { mut t => t.note = "phone"; t.steps[3].title = "phone"; t.files[0].name = "phone" }, { mut b, id, at =>
+            // The completed one changes before and after, so neither how it was nor how it is tells what was copied.
+            b.todos[at].title = "Water them"
+            b.toggle_done(id, MONDAY, NOON)
+            let first = b.todo_ix(id) ?? 0
+            b.todos[first].note = "Done on Monday"
+            b.todos[first].steps[3].title = "was four"
+            b.todos[first].files[0].name = "was file"
+            let n = b.todo_ix(b.todos[first].next) ?? 0
+            b.todos[n].title = "Water the cactus"
+            b.todos[n].starred = true
+            b.todos[n].remind = .Some(MONDAY * 1440 + 90_000)
+            b.todos[n].when = .Some(.Someday)
+            for k in 0..3u64 { b.todos[n].steps[k].title = "step $k"; b.todos[n].steps[k].done = true }
+            b.todos[n].files[0].path = "/new"
+            b.todos[n].steps.push(zonu.Step { id: b.fresh_id(), title: "five" })
+        })?
+        assert t.note == "phone" && t.steps[3].title == "phone" && t.files[0].name == "phone"
+        assert t.title == "Water the cactus" && t.starred && t.when is .Some(.Someday) && t.files[0].path == "/new" && t.steps.len() == 5
+        for k in 0..3u64 { assert t.steps[k].title == "step $k" && t.steps[k].done }
+    }
+}
+
+test "the same thing changed in the completed one and in the next one is an edit, and the only one" {
+    for sends in [false, true] {
+        for t in [
+            before_a_look(sends, phone_writes, { mut b, id, at => both(mut b, id, at, "Done on Monday") })?
+            before_a_look(sends, phone_writes, { mut b, id, at => both(mut b, id, at, "mac") })?
+        ] { assert t.note == "mac" && t.title == "phone" && t.steps[0].title == "phone" }
+    }
+}
+
+fn phone_writes(mut t: zonu.Todo) {
+    t.title = "phone"
+    t.note = "phone"
+    t.steps[0].title = "phone"
+}
+
+/// The note changes before and after completing, and in the next one. `was` is what the completed one ends up with.
+fn both(mut b: zonu.Book, id: u64, at: u64, was: str) {
+    b.todos[at].note = "before"
+    b.toggle_done(id, MONDAY, NOON)
+    let first = b.todo_ix(id) ?? 0
+    b.todos[first].note = was.clone()
+    b.todos[first].title = "Watered"
+    b.todos[first].steps[0].title = "was one"
+    b.todos[b.todo_ix(b.todos[first].next) ?? 0].note = "mac"
+}
