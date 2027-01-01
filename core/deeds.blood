@@ -49,6 +49,7 @@ pub enum What {
     AddFile
     RemoveFile
     NewList
+    /// Another name for a project.
     EditList
     DeleteList
     CopyList
@@ -63,8 +64,17 @@ pub enum What {
     MoveProject
     /// With what is in it, unlike the removal of a folder.
     DeleteArea
+    /// Alone, or with the to-dos that go under it.
+    NewHeading
+    RenameHeading
+    /// To another place, also in another project.
+    MoveHeading
+    ArchiveHeading
+    DeleteHeading
     /// Everything that came with the chosen files.
     Import
+    NewArea
+    /// Another name for an area.
     EditFolder
     DeleteFolder
     /// Another place in the sidebar for a list or a folder.
@@ -127,7 +137,7 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         .Tick => .Own
         .Notice { id, act, .. } => match act {
             .Show => .Look
-            .Done => .Do { what: if a.book.list_ix(id) is .Some(_) { .FinishProject } else { .Complete } }
+            .Done => a.finish_step([id], false)
             .Later { .. } | .Tomorrow => .Do { what: .Snooze }
         }
         .Caught { .. } | .Add => .Do { what: .Add }
@@ -137,8 +147,9 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .Moved { .. } | .Call | .Show { .. } | .Ready | .Held { .. } | .Find { .. } | .Text { .. } | .Seek { .. } | .Star | .Drop { .. } | .Day { .. } | .Step { .. } | .Roll { .. } | .Pick { .. } | .Escape => .Look
         }
 
-        .Act { what } => .Do { what: match what { .Done => .Complete, .Star => .Star, .Delete => .Delete, .Due { .. } => .Due, .Move { .. } => .Move } }
-        .Done { .. } => .Do { what: .Complete }
+        .Act { what } => if what is .Done { a.finish_step(a.targets(), false) } else { .Do { what: match what { .Done => .Complete, .Star => .Star, .Delete => .Delete, .Due { .. } => .Due, .Move { .. } => .Move } } }
+        .Done { id } => a.finish_step([id], false)
+        .First => .Do { what: .NewList }
         .Star { .. } => .Do { what: .Star }
         .Delete { .. } => .Do { what: .Delete }
         .Due { .. } => .Do { what: .Due }
@@ -170,9 +181,9 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .Press { .. } | .Drag { .. } | .Release | .Place { .. } | .Finish => .Look
         }
         .Note { act } => match act {
-            .Type { .. } | .Break | .Mark { .. } | .Compose { .. } | .Erase { .. } | .Cut | .Put { .. } => .Type { what: .Note, id: a.open }
+            .Type { .. } | .Break | .Mark { .. } | .Compose { .. } | .Erase { .. } | .Cut | .Put { .. } => .Type { what: .Note, id: a.note_owner() }
             // A note that has nothing of its own to take back passes these on.
-            .Undo | .Redo => if a.note.passes_undo() { .Past } else { .Type { what: .Note, id: a.open } }
+            .Undo | .Redo => if a.note.passes_undo() { .Past } else { .Type { what: .Note, id: a.note_owner() } }
             .Check { .. } => .Do { what: .Note }
             .Focus { on } => if on { .Look } else { .Leave }
             .Leave => .Leave
@@ -207,7 +218,7 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .Some(h) => match h.field {
                 .Step { id } => a.step_typing(id)
                 .Comment => if a.new_todo() != 0 { .Type { what: .Add, id: a.open } } else { .Look }
-                .Add | .Name | .NewFolder | .Tag | .Quick | .QuickStep { .. } => .Look
+                .Add | .Name | .Tag | .Quick | .QuickStep { .. } => .Look
             }
             .None => .Look
         }
@@ -242,10 +253,8 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .Import | .Export => .Look
         }
 
-        .ListSave => .Do { what: if a.list_draft.id == 0 { .NewList } else { .EditList } }
         .ListDelete { .. } => .Do { what: .DeleteList }
         .DuplicateList { .. } => .Do { what: .CopyList }
-        .FolderSave { .. } => .Do { what: .EditFolder }
         .FolderDelete { .. } => .Do { what: .DeleteFolder }
         .ListNudge { .. } | .CarryDrop { .. } => .Do { what: .Arrange }
 
@@ -254,8 +263,8 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
 
         .Log { act } => match act {
             // Opening again what is all canceled is a change of status like any other.
-            .Cancel => .Do { what: if a.will_cancel(a.targets()) { .Cancel } else { .Complete } }
-            .CancelOne { id } => .Do { what: if a.will_cancel([id]) { .Cancel } else { .Complete } }
+            .Cancel => a.finish_step(a.targets(), true)
+            .CancelOne { id } => a.finish_step([id], true)
             .CancelStep { id } => .Do { what: if a.will_finish_steps([id], true) { .CancelStep } else { .StepDone } }
             .Steps { cancel } => .Do { what: if cancel && a.will_finish_steps(a.step_targets() ?? [], true) { .CancelStep } else { .StepDone } }
             .PutBack { .. } => .Do { what: .PutBack }
@@ -300,6 +309,13 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
             .Reopen { .. } => .Do { what: .ReopenProject }
             .Yes { .. } => a.answer_step()
             .MoveTo { .. } => .Do { what: if a.mover is .Some(m) && m.projects { .MoveProject } else { .Move } }
+            // Into the Inbox it may ask first, and `.Yes` does it.
+            .Put { ids, .. } => .Do { what: if a.moves_as(ids) == .Some(true) { .MoveProject } else { .Move } }
+            // While the picker for its tags is open the name waits.
+            .Name { go } => if !go && a.popup is .Tags { .Look } else { a.naming_step() }
+            .Fold { .. } => .Own
+            // Nothing new is in the book before it has a name. Writing in the note of a project is `.Note`.
+            .New { .. } | .Rename { .. } | .NameDrop | .Write => .Look
             .Parent | .AskDelete { .. } | .No | .Move { .. } | .MoveQuery { .. } | .MoveWalk { .. } => .Look
         }
 
@@ -307,6 +323,20 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         .Fold { act } => match act {
             .Later | .Steps { .. } => .Look
             .Someday | .NextSteps { .. } | .GroupToday => .Own
+        }
+
+        .Heading { act } => match act {
+            // The title is no part of the book before it is kept.
+            .New { .. } | .Rename { .. } | .Type { .. } | .Leave | .No => .Look
+            .Keep => .Do { what: if a.heading_draft is .Some(d) && d.id != 0 { .RenameHeading } else { .NewHeading } }
+            .Nudge { .. } | .Place { .. } | .Over { .. } | .Move { .. } => .Do { what: .MoveHeading }
+            .Under { .. } => .Do { what: .Order }
+            .Duplicate { .. } => .Do { what: .Duplicate }
+            .Convert { .. } => .Do { what: .ToProject }
+            // With something open under it these only ask, and `.Yes` does it.
+            .Archive { .. } => .Do { what: .ArchiveHeading }
+            .Delete { .. } => .Do { what: .DeleteHeading }
+            .Yes { .. } => .Do { what: if a.heading_ask is .Some(q) && !q.delete { .ArchiveHeading } else { .DeleteHeading } }
         }
 
         .Past { .. } => .Past
@@ -324,8 +354,8 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         | .Walk { .. } | .RowStep { .. } | .Extend { .. } | .Close | .Settle { .. } | .SettleAll { .. } | .Risen { .. } | .ToastGone { .. }
         | .Trouble { .. } | .ShowDone | .DetailScroll { .. } | .Month { .. } | .ClockTidy | .StepDraft { .. } | .StepNext { .. } | .StepMove { .. }
         | .Copy | .Paste | .Print | .Mail | .Share | .News { .. } | .Popup { .. } | .CopyLink | .Links { .. } | .Assistant { .. } | .Sync { .. }
-        | .Settings { .. } | .Updates { .. } | .Tab { .. } | .Visit { .. } | .NewList | .EditList { .. } | .Naming { .. } | .ListFolder { .. }
-        | .ListNewFolder { .. } | .EditFolder { .. } | .Carry { .. } | .CarryFrom { .. } | .CarryCancel | .Creep | .DragMove { .. }
+        | .Settings { .. } | .Updates { .. } | .Tab { .. } | .Visit { .. } | .NewList | .Naming { .. }
+        | .Carry { .. } | .CarryFrom { .. } | .CarryCancel | .Creep | .DragMove { .. }
         | .DragOver { .. } | .Drop { .. } | .DragCancel | .Window { .. } => .Look
     }
 }
@@ -342,6 +372,21 @@ priv fn App.answer_step(a: zonu.App) -> zonu.Deed {
         .Some(q) => .Do { what: match q { .Finish { cancel, .. } => if cancel { .CancelProject } else { .FinishProject }, .DeleteArea { .. } => .DeleteArea, .ToInbox { .. } => .Move } }
         .None => .Look
     }
+}
+
+/// Completing or canceling `ids`, or opening them again. With projects that have something open in them it only asks.
+priv fn App.finish_step(a: zonu.App, ids: [u64], cancel: bool) -> zonu.Deed {
+    let these = zonu.set_of(ids)
+    let projects = [l.done_at.is_none() for l in a.book.lists if these.contains(l.id)]
+    // Opening again what is all canceled is a change of status like any other.
+    if projects.is_empty() || projects.len() < these.len() { return .Do { what: if cancel && a.will_cancel(ids) { .Cancel } else { .Complete } } }
+    .Do { what: if cancel && a.will_cancel(ids) { .CancelProject } else if projects.contains(true) { .FinishProject } else { .ReopenProject } }
+}
+
+/// The name of a project or an area is final, on its line in the sidebar or on top of its page.
+priv fn App.naming_step(a: zonu.App) -> zonu.Deed {
+    let .Some(n) = a.name_at else { return .Look }
+    .Do { what: if n.id == 0 { if n.area { .NewArea } else { .NewList } } else if n.area { .EditFolder } else { .EditList } }
 }
 
 /// Being done with the name of a tag.
@@ -455,7 +500,7 @@ fn App.end_turn(mut a: zonu.App, move t: zonu.Turn) {
     a.go_on_composing()
     // A title that was left has its tags and dates now.
     let left = t.deed is .Look && a.dirty && !a.title.on
-    if a.past.typing() is .Some(r) && (t.ends || r.here.open != a.open || r.what is .Reminder && !(a.panel is .Remind) || r.what is .Title && left) {
+    if a.past.typing() is .Some(r) && (t.ends || r.here.open != a.open || r.what is .Note && !a.past.is_typing(.Note, a.note_owner()) || r.what is .Reminder && !(a.panel is .Remind) || r.what is .Title && left) {
         let _ = a.past.finish(a.book, a.put_off)
     }
     if news { a.drop_offer(t.seq) }
@@ -521,7 +566,7 @@ pub fn App.take_over(mut a: zonu.App, move next: zonu.Book, what: zonu.What) {
 
 /// Not in the middle of something else, a word that is being composed among it.
 fn App.is_still(a: zonu.App) -> bool {
-    a.popup is .None && a.question.is_none() && a.mover.is_none() && a.drag.is_none() && a.carry.is_none() && a.step_drag.is_none() && a.title.marked.is_empty() && a.note.mark.is_empty() && a.half.is_none()
+    a.popup is .None && a.question.is_none() && a.mover.is_none() && a.name_at.is_none() && a.heading_ask.is_none() && a.heading_draft.is_none() && a.drag.is_none() && a.carry.is_none() && a.step_drag.is_none() && a.title.marked.is_empty() && a.note.mark.is_empty() && a.half.is_none()
 }
 
 pub fn App.can_undo(a: zonu.App) -> bool { a.is_still() && a.past.can_undo() }
@@ -538,6 +583,7 @@ pub fn App.past_title(a: zonu.App, on: bool) -> str { a.lang.past(on, if a.is_st
 pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
     if act is .Toast && !(a.toast is .Some(t) && t.undo) || !a.is_still() { return }
     let shown = a.words_of(a.open)
+    let noted = a.large_note()
     let there = a.book.todo_ix(a.open).is_some()
     let tags = [(t.id, t.name.clone()) for t in a.book.tags]
     let done = a.past.walk(act is .On, mut a.book, mut a.put_off, a.minute, mut a.deletions)
@@ -551,6 +597,7 @@ pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
     if a.blank is .Some(b) && !b.fresh { a.blank = .None }
     if !a.is_place(a.place) { a.leave_for(if a.is_place(trace.here.place) { trace.here.place } else { .List { id: zonu.INBOX } }) }
     a.reread(shown)
+    a.reread_project_note(noted)
     // It is there again, and so is what was written for it.
     if !there && a.book.todo_ix(a.open).is_some() && a.comment_draft.is_empty() { a.comment_draft = a.card.take_unsent(a.open) }
     a.follow_tags(tags)
