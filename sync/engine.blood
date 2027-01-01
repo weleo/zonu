@@ -171,6 +171,7 @@ pub fn Engine.open(secret: [u8; 16]) -> Engine needs { Vault, Shelf } fails { No
 /// The file with the to-dos is neither the one before nor the one after, so something else has written it. It is compared
 /// with what was known before, and nothing is sent or written until somebody has said what to do.
 priv fn Engine.weigh(mut e: Engine, b: zonu.Book, now_ms: u64) needs { Vault } fails { NoVault, NoClock, std.Malformed } {
+    if !e.known || e.waits { e.check_numbers(b) }
     if e.is_weighed { return }
     if e.plan is .Some(r) {
         if e.replica.joined {
@@ -211,13 +212,8 @@ pub fn Engine.look(mut e: Engine, mut b: zonu.Book, choice: Choice, now_ms: u64,
                 let news = e.strange(b, now_ms) catch { NoVault { .. } | std.Malformed { .. } => return .Trouble, NoClock { .. } => return .Clock }
                 if news is .Some(step) { return step }
             }
-            .Send => e.waits = true
-            .Join => {
-                e.replica.part_all()
-                e.plan = .None
-                e.owes = true
-                e.dirty = true
-            }
+            .Send if e.replica.boundary(b).is_some() => e.waits = true
+            .Send | .Join => e.join_book()
         }
         // What the plan had put into the book is no edit either.
         if e.plan is .Some(_) { e.waits = true }
@@ -258,6 +254,7 @@ priv fn Engine.heed(mut e: Engine, mut b: zonu.Book, now_ms: u64) needs { Vault 
     let free = b.next_id
     let found = e.replica.observe(mut b, now_ms)?
     if b.next_id != free { e.moved = true }
+    e.mark_numbers(mut b)
     if !found { return }
     // Somebody may have gone on in a next one that went elsewhere, before the book showed that.
     if e.replica.is_mended { e.replica.mend_series() }
@@ -286,6 +283,7 @@ priv fn Engine.settle(mut e: Engine, mut b: zonu.Book, minute: i64) -> bool need
     e.replica.reserve(mut b)
     let _ = e.replica.place(mut b, minute)
     e.replica.remember(mut b, arrivals)
+    e.mark_numbers(mut b)
     e.moved = true
     e.owes = true
     e.dirty = true
@@ -571,12 +569,14 @@ priv fn Engine.pulled(mut e: Engine, mut b: zonu.Book, answer: Answer, now_ms: u
         try { Shelf.set_aside(b)? } catch { std.sys.IoError { .. } => return .Trouble }
         // Whoever comes second has to-dos already, and needs no examples.
         if e.replica.cursor > 0 { e.clear_examples(mut b) }
+        e.replica.numbering = fresh_node()?
         e.replica.pair(b)
         e.replica.joined = true
         e.loose = true
         e.heed(mut b, now_ms)?
     }
     if e.waits {
+        if e.replica.boundary(b) is .Some(n) && n < e.replica.next_id { e.replica.numbering = fresh_node()? }
         let plan = std.mem.replace(mut e.plan, .None)
         if move plan is .Some(r) {
             e.replica.excuse(mut r, b, now_ms)?

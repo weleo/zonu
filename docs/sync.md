@@ -780,8 +780,8 @@ version and the edited one.
 
 ## From today's `zonu.json`
 
-`zonu.json` stays exactly as it is. The app keeps its small numbers as ids, and the array order as order. An older Zonu, or
-one without sync, opens the file as before.
+The app keeps its small numbers as ids, and the array order as order. Sync adds one optional field to `zonu.json`,
+[`sync_numbers`](#not-deleting-everything-by-mistake). An older Zonu, or one without sync, opens the file as before.
 
 The engine keeps a **file of its own** beside it, `zonu-sync.bin`. It holds:
 
@@ -873,8 +873,8 @@ A start that finds a journal comes to it before any comparison. It looks at the 
 
 With a third file, what had arrived with the journal is dropped. **Send these changes** compares the file with the *old* shadow, the
 one from before the journal. The pull from the old cursor then brings the changes from other devices again, and they merge by the
-usual rules. The journal's local numbers are kept as hints: what stands under one of them, with the same kind and the same
-`created`, is what had arrived. What somebody had typed here before the crash and nobody else has yet is taken from the journal and
+usual rules. The journal's [still reliable numbers](#not-deleting-everything-by-mistake) are kept as hints. What stands under
+one of them, with the same kind and the same `created`, is what had arrived. What somebody had typed here before the crash and nobody else has yet is taken from the journal and
 sent with its old stamp. So a later edit from another device still wins.
 
 **What had just arrived isn't an edit.** Before anything gets a stamp, every field whose value in the file is the one the journal
@@ -899,7 +899,7 @@ The person has to make that change again. The question after a third file theref
 | To-do `reminded` | Each device rings by itself. One that receives a reminder already past stays quiet, as today |
 | `made` | It contains local numbers. Each device [sets it for itself](#repeating-to-dos) |
 | `starter` | The mark of an example. It only matters before the first upload |
-| `version`, `next_id`, all local numbers | Bookkeeping |
+| `version`, `next_id`, `sync_numbers`, all local numbers | Bookkeeping |
 | The Inbox's name | Follows the device's language |
 | What is in attached files | Zonu never had it |
 
@@ -992,18 +992,20 @@ deleted, and waits for one of two answers:
 This holds for one deleted to-do as well as for all of them. An earlier draft asked only above 20 to-dos and half of the book, and
 would have let the loss of 20 out of 20 through. The check of `created` [above](#from-todays-zonujson) stays as a second line.
 
-**Before switching sync on**, keep an older file that somebody put back by hand from passing on edits to the wrong thing. The same goes for a
-backup that is restored after a damaged file was set aside. Such a file counts on from a lower `next_id` than the sync file has. What is
-made there before the engine looks gets numbers that already mean something else. A list, area, heading or tag is then taken for the one
-that had the number, and so is a to-do of the same minute. **Join** is safe, **Send** isn't.
+**A number given out twice.** A copy put back by hand, or a backup restored after a damaged file was set aside, can
+count on from a lower number. By the time sync looks, it may have caught up or gone past. So when sync saves the book
+it puts that book's next free number in `sync_numbers.next_id`. Edits made while the question is open leave it there.
 
-Reproduce this with two devices from `sync/world_tests.blood`:
+On **Send**, smaller numbers still mean the same things. From that number on, the device forgets the matches in the
+sync file and the journal. What was made in the copy gets new sync ids. What was there before can come back under
+other local numbers. For instance, in the [two-device test](../sync/restore_tests.blood), “Home” and “New” take the
+numbers of “Work” and “Tuesday”, even the same creation minute. “For work” still belongs to “Work” and the note
+“for Tuesday” stays off “New”.
 
-1. A's book has “Kept”. Keep a copy of it. Then A gets the list “Work” and the to-do “Tuesday”, and both devices sync.
-2. In the copy, add the list “Home” and the to-do “New”, created in the same minute as “Tuesday”. Save it as A's `zonu.json` and restart A.
-3. B adds “For work” to “Work”, writes the note “for Tuesday” on “Tuesday”, and syncs.
-4. A asks. Choose **Send**, and sync both twice. Now “New” has the note “for Tuesday”, and “For work” is in “Home”. Instead, “New” must have
-   no note and “For work” must not be in “Home”. It may stay in “Work” or go to the Inbox, and something may be there twice.
+What if somebody next puts back a copy from when that number still meant “Tuesday”? Its counter alone would let
+“Tuesday” take edits to “New”. So the numbering has a random local name, kept in `sync_numbers.name` and the sync
+file. Joining or going back past numbers already given out starts a new numbering. For another numbering or a file
+without the field, **Send** works like **Join**. Something may be there twice.
 
 An interrupted restore needs nothing special. Either the restored `zonu.json` is there, and doesn't match the seal, or it isn't.
 
@@ -1730,8 +1732,8 @@ every change and devices that check it, and a separate key for each list an agen
   If it is refused once more, things are as before, and what is left is [a new book](#a-new-book). Edits wait on the device.
 - **iPhone:** the same engine. Background time is short there, so the pull on opening counts most.
 - **Web:** the JavaScript codec, a place for the number in the browser, and an honest word about trusting the page.
-- **Before enabling sync**, fix [a second deletion in the same minute](#edit-against-delete) for projects and to-dos,
-  [an older file put back by hand](#not-deleting-everything-by-mistake) and [more than ten changes before the first look](#repeating-to-dos).
+- **Before enabling sync**, fix [a second deletion in the same minute](#edit-against-delete) for projects and to-dos
+  and [more than ten changes before the first look](#repeating-to-dos).
 - **Server:** [the plain module, the adapters for Neon and Redis, and the entry points](#portable-in-code), limits, spending caps, [what has to be
   tried first](#before-a-public-server), monitoring without content.
 - **Text:** the README's Privacy section, the website's privacy page, [data-format.md](data-format.md). IP addresses are

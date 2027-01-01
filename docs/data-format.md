@@ -48,6 +48,7 @@ Written without line breaks; shown here with some, and with one to-do:
 | --- | --- |
 | `version` | 1, and it stays 1: see [below](#going-back-to-an-older-version) |
 | `next_id` | The next free number. New IDs come from one sequence. Repeating to-dos can share the IDs of their subtasks and files across occurrences |
+| `sync_numbers` | Optional. The local `name` of the numbering and the `next_id` when sync saved the book. [How an older copy is recognised](sync.md#not-deleting-everything-by-mistake) |
 | `lists` | The projects, which may never be finished. `folder` is the folder's `id`, or 0. List 1 is the Inbox and always exists. Its name is set at every start, in the language of the Mac |
 | `folders` | The areas: `id`, `name`, and `open` in the sidebar |
 | `todos` | In the order they are shown within each list |
