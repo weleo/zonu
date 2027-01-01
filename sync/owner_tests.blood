@@ -42,8 +42,14 @@ fn AppHere.begins(mut s: AppHere, lanes: Lanes) needs { std.sys.Fs, std.r#test.A
     assert lanes.jobs.try_recv().ok() is .Some(.Read)
 }
 
-/// Starts Zonu with `secret` in the Keychain.
+/// Starts Zonu with `secret` in the Keychain, as somebody agreed to it.
 fn AppHere.start(mut s: AppHere, lanes: Lanes, secret: [u8; 16]) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
+    assert agree(s.dir, secret)
+    s.finds(lanes, secret)
+}
+
+/// Starts Zonu, and there is `secret` in the Keychain, whatever it is.
+fn AppHere.finds(mut s: AppHere, lanes: Lanes, secret: [u8; 16]) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, Vault, std.r#test.Asserts } {
     s.begins(lanes)
     s.told(lanes, .Read { stored: .There { secret } })
 }
@@ -82,14 +88,71 @@ test "a number that nobody agreed to for this book never starts by itself" {
                 assert s.page() is .Off && s.said() is .Replaced
             }
             assert !s.runner.is_running() && to.starts.try_recv().ok() is .None
-            s.start(to, SECRET)
+            s.finds(to, SECRET)
             assert to.starts.try_recv().ok() is .None && to.jobs.try_recv().ok() is .Some(.Forget)
             s.told(to, .Forgot { ok: true })
-            assert s.page() is .Off && s.is_bare() && !(std.sys.Fs.exists(unwanted_file(s.dir))?)
-            // Another number that somebody did agree to isn't meant by that.
-            assert mark_unwanted(s.dir, SECRET) && is_unwanted(s.dir, SECRET) && !is_unwanted(s.dir, OTHER)
+            assert s.page() is .Off && s.is_bare()
         }
     }
+}
+
+test "a number that was left behind stays unused, whatever is tried after it" {
+    provide { std.sys.Host, std.os.Libc, Pretend(3) } {
+        // The second attempt fails in the Keychain, or Zonu ends before that answers.
+        for late in [false, true] {
+            let t = std.r#test.TempDir.with_prefix("zonu-owner")?
+            defer std.r#test.TempDir.close(move t)?
+            let p = pipes()
+            defer release(move p)
+            let to = lanes(p)
+            let s = seat(t.path(), to, book_of("A"))?
+            assert s.asked(to) is .Some(.Read)
+            s.told(to, .Read { stored: .Absent })
+            s.type_in(SECRET)
+            assert s.asked(to) is .Some(.Look { .. })
+            s.told(to, .Looked { news: .Found { todos: 7 } })
+            s.press([.Merge { mine: 1, theirs: 7 }])
+            assert s.asked(to) is .Some(.Keep { secret }) && secret == SECRET
+            s.a.book = book_of("B")
+            with(mut s.a, { mut p => p.replace() })
+            s.told(to, .Kept { ok: true })
+            assert to.jobs.try_recv().ok() is .Some(.Forget)
+            s.told(to, .Forgot { ok: false })
+            assert s.page() is .Off && s.said() is .Replaced
+            // Now another number.
+            with(mut s.a, { mut p => p.orders.push(zonu.sync.seam.Errand { turn: 99, order: .Create { secret: OTHER, book: p.book } }) })
+            assert s.asked(to) is .Some(.Keep { secret }) && secret == OTHER
+            if !late { s.told(to, .Kept { ok: false }) }
+            s.finds(to, SECRET)
+            assert to.starts.try_recv().ok() is .None && !s.runner.is_running() && to.jobs.try_recv().ok() is .Some(.Forget)
+        }
+    }
+}
+
+test "only the number that somebody agreed to counts, and one that may be it is never removed" {
+    provide { std.sys.Host, std.os.Libc, Pretend(3) } {
+        let t = std.r#test.TempDir.with_prefix("zonu-owner")?
+        defer std.r#test.TempDir.close(move t)?
+        let p = pipes()
+        defer release(move p)
+        let to = lanes(p)
+        let s = seat(t.path(), to, book_of("A"))?
+        assert is_agreed(s.dir, SECRET) == .Some(false)
+        assert agree(s.dir, SECRET) && is_agreed(s.dir, SECRET) == .Some(true) && is_agreed(s.dir, OTHER) == .Some(false)
+        assert agree(s.dir, OTHER) && is_agreed(s.dir, SECRET) == .Some(false)
+        assert disagree(s.dir) && is_agreed(s.dir, OTHER) == .Some(false)
+        // It can't be read, and neither written nor removed.
+        std.sys.Fs.make_dir_all("${agreed_file(s.dir)}/x")?
+        assert !agree(s.dir, SECRET) && !disagree(s.dir)
+        s.finds(to, SECRET)
+        assert s.page() is .Locked && !s.runner.is_running() && to.starts.try_recv().ok() is .None && to.jobs.try_recv().ok() is .None
+    }
+}
+
+test "another folder has a number of its own" {
+    assert service_for(.Stable, "/usual", "/usual") == "nu.zo.app.sync" && service_for(.Nightly, "/usual", "/usual") == "nu.zo.app.nightly.sync"
+    let (x, y) = (service_for(.Stable, "/x", "/usual"), service_for(.Stable, "/y", "/usual"))
+    assert x != y && x.starts_with("nu.zo.app.sync.") && y != "nu.zo.app.sync"
 }
 
 test "trying again is about what somebody saw, and not about a refusal that came since" {
@@ -163,7 +226,7 @@ test "a search shows what others changed, and not what was read before" {
 // ---- With a worker ----
 
 @derive(Copy)
-enum Edge { Leave, Stay, Erase, Unsure, Stuck, Cut, Full }
+enum Edge { Leave, Stay, Fixed, Erase, Unsure, Stuck, Cut, Full }
 
 /// Nothing works in it.
 layer Useless: Vault {
@@ -220,13 +283,23 @@ fn play_edge(mut s: AppHere, to: Lanes, edge: Edge) needs { Hub, std.sys.Env, st
             assert Hub.head() == head && !s.runner.is_running() && s.on_disk().todos.len() == 2
             if edge is .Leave {
                 s.told(to, .Forgot { ok: true })
-                assert s.page() is .Off && s.is_bare() && !(std.sys.Fs.exists(unwanted_file(s.dir)) ?? true)
+                assert s.page() is .Off && s.is_bare() && is_agreed(s.dir, SECRET) == .Some(false)
             } else {
                 // It didn't work, so it goes on, and with what was typed meanwhile.
                 s.told(to, .Forgot { ok: false })
-                assert s.page() is .On && s.said() is .Unleft && !(std.sys.Fs.exists(unwanted_file(s.dir)) ?? true)
+                assert s.page() is .On && s.said() is .Unleft && is_agreed(s.dir, SECRET) == .Some(true)
                 s.until(to, { s => s.status() is .Synced && Hub.head() > head })
             }
+        }
+        // It can't be written down that it is off, so the number isn't touched, and the page says that nothing was changed.
+        .Fixed => {
+            std.sys.Fs.remove(agreed_file(s.dir))?
+            std.sys.Fs.make_dir_all("${agreed_file(s.dir)}/x")?
+            s.press([.Leave, .Ask { what: .Off }, .Sure { what: .Off }])
+            assert s.asked(to) is .None
+            assert s.page() is .On && s.said() is .Unleft && s.runner.is_running()
+            s.add("still syncs")
+            s.until(to, { s => s.status() is .Synced && Hub.head() > head })
         }
         // The server has deleted it, and that is said whatever the Keychain does.
         .Erase => {
@@ -236,7 +309,7 @@ fn play_edge(mut s: AppHere, to: Lanes, edge: Edge) needs { Hub, std.sys.Env, st
             assert to.jobs.try_recv().ok() is .Some(.Forget)
             s.told(to, .Forgot { ok: false })
             assert s.page() is .Off && s.said() is .Leftover && !s.runner.is_running()
-            s.start(to, SECRET)
+            s.finds(to, SECRET)
             assert to.jobs.try_recv().ok() is .Some(.Forget) && !s.runner.is_running()
             s.told(to, .Forgot { ok: true })
             assert s.page() is .Off && s.is_bare()
@@ -282,6 +355,7 @@ fn play_edge(mut s: AppHere, to: Lanes, edge: Edge) needs { Hub, std.sys.Env, st
 test "a worker that never gets to work costs nothing that was typed" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.None)? } }
 test "turned off, nothing goes out while the Keychain takes its time" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Leave))? } }
 test "if turning off fails, sync goes on with what was typed meanwhile" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Stay))? } }
+test "if it can't be written down that sync is off, it stays on and says so" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Fixed))? } }
 test "deleted from the server is never called unchanged" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Erase))? } }
 test "without the server's word nobody is told that it deleted anything, or that it didn't" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Unsure))? } }
 test "a file of sync that can't be removed is said" { provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { by_hand(.Some(.Stuck))? } }

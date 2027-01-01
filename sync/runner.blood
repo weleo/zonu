@@ -7,8 +7,8 @@
 /// - running: the worker, and nobody else. Whoever wants to save meanwhile goes through `Owner.save`
 /// - paused, because a backup is restored, Zonu quits, or somebody leaves sync: the window. What changed meanwhile is an edit
 ///
-/// Each step but the last can fail, or Zonu can end before its answer. So the worker stops before anything is forgotten, and a number
-/// that isn't to be used is written down first, see sync/unwanted.blood.
+/// Each step but the last can fail, or Zonu can end before its answer. So the worker stops before anything is forgotten, and only the
+/// number that is written down as agreed to is ever used, see sync/agreed.blood.
 namespace zonu.sync
 
 /// What goes between the threads, as the window sees it. All of it stays for as long as Zonu runs.
@@ -381,24 +381,28 @@ priv fn Runner.finish(mut r: Runner, mut a: zonu.App, lanes: Lanes, done: Done) 
         }
         .Ask { turn } => match done {
             .Read { stored: .There { secret } } => {
-                // Nobody agreed to this one, or somebody has turned it off.
-                if is_unwanted(r.dir, secret) { r.give(lanes, .Drop { turn }, .Forget); return }
-                let _ = unmark(r.dir)
+                match is_agreed(r.dir, secret) {
+                    .Some(true) => {}
+                    // Nobody agreed to this one, or somebody has turned it off.
+                    .Some(false) => { r.give(lanes, .Drop { turn }, .Forget); return }
+                    // It may be the right one, so it stays, and Try again asks once more.
+                    .None => { r.say(mut a, turn, .Locked); return }
+                }
                 r.secret = .Some(secret)
                 r.say(mut a, turn, .Running { synced: .None })
                 r.begin(mut a, lanes, turn)
             }
             .Read { stored: .Absent } => {
                 // From turning sync off, if that was cut short.
-                let _ = r.clear() && unmark(r.dir)
+                let _ = disagree(r.dir) && r.clear()
                 r.seal = .None
                 r.say(mut a, turn, .Off)
             }
             _ => r.say(mut a, turn, .Locked)
         }
         .Drop { turn } => {
-            // Whatever the Keychain says, it isn't used. The mark stays for as long as the number does.
-            let _ = r.clear() && done is .Forgot { ok: true } && unmark(r.dir)
+            // Whatever the Keychain says, it isn't used. If it is still there, the next start tries again.
+            let _ = disagree(r.dir) && r.clear()
             r.seal = .None
             r.say(mut a, turn, .Off)
         }
@@ -411,27 +415,28 @@ priv fn Runner.finish(mut r: Runner, mut a: zonu.App, lanes: Lanes, done: Done) 
             }
             r.say(mut a, turn, .Recalled { stored: if done is .Read { stored } { stored } else { .Unavailable } })
         }
-        .Mend => if done is .Kept { ok: true } { let _ = unmark(r.dir) }
+        // If that failed too, the next one who asks for the number tries again.
+        .Mend => ()
         .Look { turn } => r.say(mut a, turn, if done is .Looked { news } { news } else { .Unasked { step: .Trouble } })
         .Take { turn, book, secret } => {
-            // Perhaps it is there all the same. Then the mark keeps it from being used.
+            // Perhaps it is there all the same. But it isn't the one that was agreed to.
             if !(done is .Kept { ok: true }) { r.say(mut a, turn, .Unkept); return }
             if a.sync is .Some(p) && p.book != book { r.undo(lanes, turn); return }
             r.hold(mut a, lanes)
-            // Another number never meets what was known about the one before. Once the mark is gone, this is the number.
-            if !r.clear() || !unmark(r.dir) { r.undo(lanes, turn); return }
+            // Another number never meets what was known about the one before. Once it is written down, this is the number.
+            if !r.clear() || !agree(r.dir, secret) { r.undo(lanes, turn); return }
             r.seal = .None
             r.secret = .Some(secret)
             r.say(mut a, turn, .Running { synced: .None })
             r.begin(mut a, lanes, turn)
         }
         .Undo { turn } => {
-            if done is .Kept { ok: true } | .Forgot { ok: true } { let _ = unmark(r.dir) }
             r.say(mut a, turn, .Unkept)
             r.go_on(mut a, lanes)
         }
-        .Erase { turn } => if done is .Erased { ok: true } && r.secret is .Some(secret) {
-            let _ = mark_unwanted(r.dir, secret)
+        .Erase { turn } => if done is .Erased { ok: true } {
+            // Even if this fails there is no way back. What is left then is said at the end.
+            let _ = disagree(r.dir)
             r.give(lanes, .Leave { turn, erased: true }, .Forget)
         } else {
             r.say(mut a, turn, .Unleft)
@@ -440,16 +445,14 @@ priv fn Runner.finish(mut r: Runner, mut a: zonu.App, lanes: Lanes, done: Done) 
         .Leave { turn, erased } => {
             let forgot = done is .Forgot { ok: true }
             if !forgot && !erased {
-                let _ = unmark(r.dir)
-                r.say(mut a, turn, .Unleft)
-                r.go_on(mut a, lanes)
+                r.stay(mut a, lanes, turn)
                 return
             }
             r.secret = .None
             r.seal = .None
             r.paused = false
             r.by_order = false
-            let clean = r.clear() && forgot && unmark(r.dir)
+            let clean = disagree(r.dir) && r.clear() && forgot
             r.say(mut a, turn, .Left { clean })
         }
     }
@@ -465,11 +468,17 @@ priv fn Runner.undo(mut r: Runner, lanes: Lanes, turn: u64) {
     }
 }
 
-/// Stops syncing first, or what somebody types while the Keychain takes its time would still go out.
-priv fn Runner.leave(mut r: Runner, lanes: Lanes, turn: u64) needs { std.sys.Fs, Vault } {
-    // Zonu may end before the Keychain has answered, and then the next start finishes it.
-    if r.secret is .Some(secret) { let _ = mark_unwanted(r.dir, secret) }
-    r.give(lanes, .Leave { turn, erased: false }, .Forget)
+/// Once it stands still. Zonu may end before the Keychain has answered, and then the next start removes the number. So if it can't be
+/// written down that the number doesn't count any more, nothing is given up, and the page says so.
+priv fn Runner.leave(mut r: Runner, mut a: zonu.App, lanes: Lanes, turn: u64) needs { std.sys.Fs, Vault } {
+    if disagree(r.dir) { r.give(lanes, .Leave { turn, erased: false }, .Forget) } else { r.stay(mut a, lanes, turn) }
+}
+
+/// Leaving didn't work, so the number in use still counts.
+priv fn Runner.stay(mut r: Runner, mut a: zonu.App, lanes: Lanes, turn: u64) needs { std.sys.Fs, Vault } {
+    if r.secret is .Some(secret) { let _ = agree(r.dir, secret) }
+    r.say(mut a, turn, .Unleft)
+    r.go_on(mut a, lanes)
 }
 
 /// Takes the first order of the page, and gives whether there was one that could begin. Until then the page can still take it back.
@@ -482,15 +491,16 @@ priv fn Runner.carry_out(mut r: Runner, mut a: zonu.App, lanes: Lanes, source: z
     let .Some(zonu.sync.seam.Errand { turn, order }) = next else { return false }
     match order {
         .Create { secret, book: meant } | .Join { secret, book: meant } => {
-            // Nobody has agreed to it for good before it is in the Keychain and the book is still the same.
-            if meant != book || !mark_unwanted(r.dir, secret) { r.say(mut a, turn, .Unkept) } else { r.give(lanes, .Take { turn, book, secret }, .Keep { secret }) }
+            // Nobody has agreed to it for good before it is in the Keychain and the book is still the same. What may be written down from
+            // a number that was given up must not count for this one.
+            if meant != book || r.secret is .None && !disagree(r.dir) { r.say(mut a, turn, .Unkept) } else { r.give(lanes, .Take { turn, book, secret }, .Keep { secret }) }
         }
         .Look { secret } => r.give(lanes, .Look { turn }, .Look { secret })
         .Recall => r.give(lanes, .Recall { turn }, .Read)
         .Leave { number: meant } => {
             if meant != number { r.say(mut a, turn, .Unleft); return true }
             r.hold(mut a, lanes)
-            r.leave(lanes, turn)
+            r.leave(mut a, lanes, turn)
         }
         .Erase { number: meant } => {
             if meant == number && r.secret is .Some(secret) {
@@ -501,7 +511,7 @@ priv fn Runner.carry_out(mut r: Runner, mut a: zonu.App, lanes: Lanes, source: z
         .Keep { number: meant } => {
             if meant != number { r.say(mut a, turn, .Unleft); return true }
             r.hold(mut a, lanes)
-            if (try source.keep_copy(a.book, a.minute)).is_ok() { r.leave(lanes, turn) } else {
+            if (try source.keep_copy(a.book, a.minute)).is_ok() { r.leave(mut a, lanes, turn) } else {
                 r.say(mut a, turn, .Unleft)
                 r.go_on(mut a, lanes)
             }
