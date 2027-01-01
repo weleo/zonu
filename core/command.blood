@@ -14,7 +14,7 @@ pub struct Input {
 @derive(Eq)
 pub enum Destination {
     Stay
-    /// `list` is a project, an area or the Inbox.
+    /// `list` is a project, a heading, an area or the Inbox.
     Quick { title: str, list: u64, starred: bool, deadline: Option<i64>, more: Draft = Draft {} }
     /// With `filter` only what has all of these tags, and with just 0 only what has none.
     Page { place: zonu.Place, filter: Vec<u64> = [] }
@@ -34,13 +34,14 @@ pub enum Command {
 /// Names are resolved against the book at application time, including earlier edits in the same batch.
 enum Parent { Same, Id { id: u64 }, Name { name: str } }
 
-// Extend this patch and read_edit together for headings.
 // Deadline always maps to due. Never silently drop a parameter that has no representation yet.
 struct Edit {
     project: bool
     id: u64
     duplicate: bool
     parent: Parent
+    /// The heading it goes under, in the project that it is in after this edit.
+    under: Parent = .Same
     title: Option<str>
     notes: Option<str> = .None
     before: str = ""
@@ -58,6 +59,9 @@ struct Edit {
     created: Option<i64> = .None
     finished: Option<i64> = .None
     children: Vec<Edit> = []
+    /// Only inside a new project: a heading, over the to-dos that follow it.
+    heading: bool = false
+    archived: bool = false
 }
 
 pub struct ResultData {
@@ -145,7 +149,7 @@ priv fn accepts(key: str, project: bool, update: bool) -> bool {
         "id" | "duplicate" | "prepend-notes" | "append-notes" | "add-tags" => update
         "area" | "area-id" => project
         "to-dos" => project && !update
-        "list" | "list-id" | "starred" | "checklist-items" => !project
+        "list" | "list-id" | "heading" | "heading-id" | "starred" | "checklist-items" => !project
         "prepend-checklist-items" | "append-checklist-items" => !project && update
         _ => false
     }
@@ -184,6 +188,7 @@ fn read_edit(input: Input, now: zonu.dates.Now, local: std.time.Timestamp -> i64
     if project {
         if update && !input.children.is_empty() { return .None }
         for child in input.children {
+            if child.name == "heading" { e.children.push(read_heading(child)?); continue }
             if child.name != "add" || child.fields.contains("list") || child.fields.contains("list-id") { return .None }
             e.children.push(read_edit(child, now, local, lang)?)
         }
@@ -200,6 +205,7 @@ fn read_edit(input: Input, now: zonu.dates.Now, local: std.time.Timestamp -> i64
         return .Some(move e)
     }
     if !input.children.is_empty() { return .None }
+    e.under = parent(f, "heading")?
     if f.contains("checklist-items") || input.checklist.contains("checklist-items") {
         e.steps = .Some(patch_steps(input, "checklist-items")?)
     }
@@ -323,6 +329,7 @@ fn todo(mut b: zonu.Book, e: Edit, desk: Desk, list: u64) -> Option<u64> {
     if in_series(t, e) { return .None }
     if e.duplicate { t = copy_todo(mut b, move t)? }
     let _ = put_home(mut b, mut t, e, desk)?
+    let _ = put_heading(b, mut t, e, desk)?
     if e.title is .Some(s) { t.title = s.trim().clone() }
     if e.created is .Some(at) { t.created = at }
     if e.starred is .Some(on) { t.starred = on }
@@ -386,11 +393,21 @@ fn project(mut b: zonu.Book, e: Edit, desk: Desk, mut count: u64) -> Option<u64>
         b.lists[i].name = move name
     }
     if folder != area { b.place(id, zonu.Slot { folder: area }) }
+    // As in Things, a heading is over the to-dos behind it, until the next one.
+    let over = 0u64
+    let away: Vec<u64> = []
     for child in e.children {
         count += 1
         if count > 250 { return .None }
+        if child.heading {
+            over = b.new_heading(id, child.title?)?
+            if child.archived { away.push(over) }
+            continue
+        }
         let _ = todo(mut b, child, desk, id)?
+        if over != 0 { b.todos[b.todos.len() - 1].put_under(.Some(over)) }
     }
+    for h in away { let _ = archive(mut b, h, desk)? }
     // Last, because what is in it decides whether it can be finished.
     let _ = put_project(mut b, b.list_ix(id)?, e, desk)?
     .Some(id)

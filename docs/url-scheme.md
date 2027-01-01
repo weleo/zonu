@@ -58,6 +58,7 @@ zonu:///update?id=42&append-notes=%0ACall%20first&completed=true&auth-token=TOKE
 | `title` | Required on add unless supplied by `titles` or the clipboard. An update leaves omitted fields alone. |
 | `titles` | Add only. One title per line, in order. Overrides `title` and Quick Add. Other fields apply to each. |
 | `list-id`, `list` | ID or name of a project or an area. Defaults to Inbox on add. An empty value moves a to-do to Inbox, where it has no start. |
+| `heading-id`, `heading` | ID or title of a heading in the project that the to-do is in after the command. Passed over if there is none, if it is archived or if the to-do has no project. A title that two headings of the project have refuses the command. |
 | `when` | `today`, `tomorrow`, `evening`, `someday`, `anytime`, a day such as `2027-03-05` or a phrase such as `in%203%20days`. `@9:30PM` or `@21:30` behind a day sets a reminder. With `someday` or `anytime` the time is ignored. `anytime` is for add only. An empty value takes the start and its reminder away. Another day keeps the time of the reminder. |
 | `tags` | Names separated by commas. Replaces all tags on update. Unknown names are left out, and a name that several tags have refuses the command. |
 | `add-tags` | Update only. Adds tags to those there are. |
@@ -72,7 +73,7 @@ zonu:///update?id=42&append-notes=%0ACall%20first&completed=true&auth-token=TOKE
 | `duplicate` | Update only. Change a new copy, keeping the original. |
 | `reveal` | Show the first result. Otherwise the command leaves the current page alone. |
 | `use-clipboard` | Add only. `replace-title` uses the first line as title and further lines as notes. `replace-notes` or `replace-checklist-items` takes the whole clipboard for that field. |
-| `show-quick-entry` | Add only. Prepare Quick Add for review. Accepts title, project, notes, checklist, when, tags, star and deadline. Success means the draft was prepared. No item ID is returned. |
+| `show-quick-entry` | Add only. Prepare Quick Add for review. Accepts title, project, heading, notes, checklist, when, tags, star and deadline. Success means the draft was prepared. No item ID is returned. |
 
 A URL cannot change `when`, `deadline`, `completed`, `canceled`, `completion-date` or `duplicate` of a repeating to-do or project.
 
@@ -124,12 +125,13 @@ Each object needs `type` and `attributes`. The default `operation` is `create`. 
 `id` beside `operation`. Use the single-item parameters above inside `attributes`, with JSON booleans
 and string or integer IDs. Leave out `titles`, `use-clipboard`, `show-quick-entry`, `reveal` and
 `to-dos`. For a new project, `items` can contain new to-dos whose parent is implicit, so
-`list` and `list-id` are ignored there. `tags` and `add-tags` take arrays of names. Checklist parameters take arrays of
+`list`, `list-id`, `heading` and `heading-id` are ignored there. A `heading` object among them has a `title` and stands over the
+to-dos behind it, until the next one. Its `archived` is passed over while something under it is open. `tags` and `add-tags` take arrays of names. Checklist parameters take arrays of
 `checklist-item` objects with a title and optional `completed` or `canceled`.
 
 **Edit → Copy as JSON** copies the selection or the open to-do. A selected project includes all its to-dos.
 On an unfiltered project page with nothing selected or open, it copies the whole project. On a filtered page,
-select the rows to copy. IDs, locations, files, comments, repeats, headings, reminders outside the start day
+select the rows to copy. IDs, locations, files, comments, repeats, reminders outside the start day
 and the dates of creation and completion aren’t in the array. Only today’s evening has a separate name.
 The same size and count limits apply when bringing a copy back through a link.
 
@@ -155,7 +157,3 @@ token, Zonu asks before opening another app's callback. `x-source` does not auth
   the rate limit and 6 for a failed save. A caller can retry after the draft is finished or saved.
 - Declining first-time activation uses `x-cancel`. Disabled links and malformed URL envelopes
   are ignored without opening a callback. The Mac queues up to 16 incoming URLs.
-
-## Current limits
-
-URL commands still reject parameters for headings.

@@ -4,7 +4,8 @@ namespace zonu.command
 /// What every edit of one command needs to know.
 struct Desk {
     minute: i64
-    require_tags: bool = false
+    /// An assistant is told about a tag, a heading or a state that a link passes over.
+    exact: bool = false
     // A batch only appends to-dos until the final reorder.
     rows: Map<u64, u64> = Map.new<u64, u64>()
     indexed: bool = false
@@ -56,7 +57,7 @@ fn tags_called(by_name: Map<str, u64>, names: [str], all: bool = false) -> Optio
 fn add_tags(mut ids: Vec<u64>, e: Edit, desk: Desk) -> Option<bool> {
     if e.more_tags.is_empty() { return .Some(true) }
     let seen = zonu.set_of(ids)
-    for id in tags_called(desk.tags, e.more_tags, desk.require_tags)? {
+    for id in tags_called(desk.tags, e.more_tags, desk.exact)? {
         if !seen.insert(id) { continue }
         if ids.len() >= MOST_TAGS { return .None }
         ids.push(id)
@@ -134,6 +135,33 @@ fn put_home(mut b: zonu.Book, mut t: zonu.Todo, e: Edit, desk: Desk) -> Option<b
     .Some(true)
 }
 
+/// The open heading of this project that a parameter names. As in Things one that isn't there is passed over, and a to-do
+/// without a project has none. A name that two headings have is refused.
+fn heading_of(b: zonu.Book, list: u64, under: Parent, exact: bool) -> Option<Option<u64>> {
+    let ids: Vec<u64> = []
+    if list != zonu.INBOX && b.named_list(list) {
+        for h in b.headings {
+            if h.list != list || h.archived.is_some() { continue }
+            if (match under { .Same => false, .Id { id } => h.id == id, .Name { name } => std.text.lower(h.title) == name }) { ids.push(h.id) }
+        }
+    }
+    if ids.len() > 1 || ids.is_empty() && exact { return .None }
+    .Some(if ids.is_empty() { .None } else { .Some(ids[0]) })
+}
+
+fn put_heading(b: zonu.Book, mut t: zonu.Todo, e: Edit, desk: Desk) -> Option<bool> {
+    if e.under is .Same { return .Some(true) }
+    if heading_of(b, t.list, e.under, desk.exact)? is .Some(id) { t.put_under(.Some(id)) }
+    .Some(true)
+}
+
+/// A new heading is only put away if nothing under it is open.
+fn archive(mut b: zonu.Book, id: u64, desk: Desk) -> Option<bool> {
+    if (try b.before_archive(id)).ok() != .Some(0) { return if desk.exact { .None } else { .Some(false) } }
+    (try b.archive_heading(id, .Done { at: desk.minute }, desk.minute, 0)).ok()?
+    .Some(true)
+}
+
 priv fn set_dates(mut t: zonu.Todo, to: zonu.Dates) {
     t.when = to.when
     t.remind = to.remind
@@ -169,7 +197,7 @@ fn put_state(b: zonu.Book, mut t: zonu.Todo, e: Edit, minute: i64) -> Option<boo
 /// Replacing all tags also takes the `#words` of older titles away. A title in the same command stays as it is written.
 fn put_tags(mut t: zonu.Todo, e: Edit, desk: Desk) -> Option<bool> {
     if e.tags is .Some(names) {
-        t.tags = tags_called(desk.tags, names, desk.require_tags)?
+        t.tags = tags_called(desk.tags, names, desk.exact)?
         if e.id != 0 && e.title.is_none() && t.title.contains("#") {
             t.title = rewrite_tags(t.title, "", "", zonu.set_of_names(names))?
         }
@@ -203,7 +231,7 @@ fn put_project(mut b: zonu.Book, i: u64, e: Edit, desk: Desk) -> Option<bool> {
         l.reminded = if after.reminded { .Some(.Yes) } else { .None }
     }
     if e.deadline is .Some(day) { l.due = day }
-    if e.tags is .Some(names) { l.tags = tags_called(desk.tags, names, desk.require_tags)? }
+    if e.tags is .Some(names) { l.tags = tags_called(desk.tags, names, desk.exact)? }
     let _ = add_tags(mut l.tags, e, desk)?
     if e.goal is .Some(g) {
         let to = g.state(e.finished ?? desk.minute)
