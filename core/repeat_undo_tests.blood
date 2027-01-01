@@ -66,18 +66,157 @@ test "a repeat typed in a title belongs to the step of the title" {
     }
 }
 
-test "copies that a new day brings are no part of the next step, and end what was before" {
+fn later(mut a: zonu.App, days: i64) {
+    a.today += days
+    a.minute += days * 1440
+}
+fn open_copies(a: zonu.App, series: u64) -> Vec<u64> { [t.id for t in a.book.todos if t.template == .Some(series) && !t.is_done()] }
+
+test "deleting or completing a copy is taken back although the next one has come since" {
+    for done in [false, true] {
+        let (a, _) = bins()
+        let id = a.book.add(zonu.Todo { id: 0, list: a.book.lists[1].id, title: "Plants" })
+        let series = a.book.start_repeat(id, zonu.Repeat { every: .Week }, zonu.Rule { from: .Completion }, TODAY, TODAY, NOW) ?? 0
+        let before = a.book.clone()
+        tell(mut a, if done { .Done { id } } else { .Delete { id } })
+        let after = a.book.clone()
+        for tick in [false, true] {
+            later(mut a, 7)
+            // The first time around undo itself finds that days have passed.
+            if tick { tell(mut a, .Tick); assert open_copies(a, series).len() == 1 && open_copies(a, series) != [id] }
+            assert a.can_undo() && a.past.len() == 1
+            back(mut a)
+            assert open_copies(a, series) == [id] && a.is_now(a.book, before) && !a.can_undo()
+            later(mut a, 1)
+            on(mut a)
+            assert a.is_now(a.book, after) && open_copies(a, series).len() == 1 && open_copies(a, series) != [id] && !a.can_redo()
+        }
+    }
+}
+
+test "what was done to a copy that came by itself is taken back before the step it came after" {
+    let (a, _) = bins()
+    let id = a.book.add(zonu.Todo { id: 0, list: a.book.lists[1].id, title: "Plants" })
+    let series = a.book.start_repeat(id, zonu.Repeat { every: .Week }, zonu.Rule { from: .Completion }, TODAY, TODAY, NOW) ?? 0
+    tell(mut a, .Done { id })
+    later(mut a, 7)
+    tell(mut a, .Tick)
+    let next = open_copies(a, series)[0]
+    let came = a.book.clone()
+    tell(mut a, .Star { id: next })
+    let starred = a.book.clone()
+    back(mut a)
+    assert a.book.same(came) && open_copies(a, series) == [next]
+    back(mut a)
+    assert open_copies(a, series) == [id] && !a.can_undo()
+    on(mut a)
+    assert a.book.same(came)
+    on(mut a)
+    assert a.book.same(starred) && !a.can_redo()
+}
+
+test "copies that days bring are no step, and keep their numbers and rung reminders when older steps are taken back" {
+    let (a, master) = bins()
+    let star = a.book.todos[0].id
+    a.book.templates.todos[0].todo.remind = .Some(540)
+    let w = a.book.add_list("Trip")
+    a.book.headings.push(zonu.Heading { id: a.book.fresh_id(), list: w, title: "Bags" })
+    let _ = a.book.add(zonu.Todo { id: 0, list: w, title: "Pack" })
+    assert a.book.start_project_repeat(w, zonu.Repeat { every: .Day }, zonu.Rule {}, TODAY, TODAY, NOW).is_some()
+    tell(mut a, .Star { id: star })
+    for _ in 0..3u64 { later(mut a, 1); tell(mut a, .Tick) }
+    assert a.past.len() == 1 && open_copies(a, master).len() == 4
+    let all = a.book.clone()
+    let ids = open_copies(a, master)
+    tell(mut a, .Open { id: ids[3] })
+    a.rings = []
+    back(mut a)
+    assert !a.book.todos[a.book.todo_ix(star) ?? 99].starred && a.open == ids[3] && open_copies(a, master) == ids
+    // Not one of them has another number, whatever order they came in.
+    let was = zonu.set_of([l.id for l in all.lists])
+    for h in all.headings { was.insert(h.id) }
+    for t in all.todos { was.insert(t.id) }
+    assert a.book.lists.len() == all.lists.len() && a.book.headings.len() == all.headings.len() && a.book.todos.len() == all.todos.len()
+    assert a.book.lists.all({ l => was.contains(l.id) }) && a.book.headings.all({ h => was.contains(h.id) && was.contains(h.list) }) && a.book.todos.all({ t => was.contains(t.id) && was.contains(t.list) })
+    tell(mut a, .Tick)
+    assert !a.rings.contains(.Reminder) && a.can_redo()
+    on(mut a)
+    assert a.is_now(a.book, all)
+}
+
+test "undoing the repeat itself takes its copies of later days along" {
+    let (a, _) = bins()
+    let id = a.book.add(zonu.Todo { id: 0, list: a.book.lists[1].id, title: "Post" })
+    let before = a.book.clone()
+    tell(mut a, .Repeat { act: .Open { of: .Todo { id } } })
+    tell(mut a, .Repeat { act: .Save })
+    let series = a.book.templates.todos[1].todo.id
+    later(mut a, 21)
+    tell(mut a, .Tick)
+    assert open_copies(a, series).len() > 1
+    back(mut a)
+    assert a.is_now(a.book, before) && a.book.todos.all({ t => t.title != "Post" || t.id == id && t.template.is_none() })
+}
+
+test "a title typed across midnight and a day without a step leave the history whole" {
     let (a, _) = bins()
     let star = a.book.todos[0].id
     tell(mut a, .Star { id: star })
-    assert a.can_undo()
-    a.today += 1
-    a.minute += 1440
-    // Without a tick in between, the next thing that is done finds them there already.
-    tell(mut a, .Star { id: star })
-    assert a.book.todos.len() == 2 && a.past.len() == 1
+    let starred = a.book.clone()
+    tell(mut a, .Open { id: star })
+    tell(mut a, .Title { act: .Focus { on: true } })
+    for text in ["x", "y"] {
+        let at = a.title.field.value.len()
+        tell(mut a, .Title { act: .Change { change: zonu.title.Change { op: .Type, anchor: at, caret: at, text: text.clone() } } })
+        later(mut a, 1)
+    }
+    tell(mut a, .Title { act: .Focus { on: false } })
+    tell(mut a, .Close)
+    assert a.book.todos[a.book.todo_ix(star) ?? 99].title == "Binsxy" && a.past.len() == 3
     back(mut a)
-    assert a.book.todos.len() == 2 && a.book.todos.any({ t => t.id == star && t.starred }) && !a.can_undo()
+    assert a.book.todos[a.book.todo_ix(star) ?? 99].title == "Binsx"
+    back(mut a)
+    assert a.is_now(a.book, starred)
+    back(mut a)
+    assert !a.can_undo() && !a.book.todos[a.book.todo_ix(star) ?? 99].starred
+    for _ in 0..3u64 { on(mut a) }
+    assert a.book.todos[a.book.todo_ix(star) ?? 99].title == "Binsxy" && !a.can_redo()
+}
+
+test "a script that completes a copy can be undone and redone" {
+    let (a, _) = bins()
+    let id = a.book.add(zonu.Todo { id: 0, list: a.book.lists[1].id, title: "Plants" })
+    let series = a.book.start_repeat(id, zonu.Repeat { every: .Day }, zonu.Rule { from: .Completion, sets: .Start }, TODAY - 1, TODAY, NOW) ?? 0
+    let next = a.book.clone()
+    next.todos[next.todo_ix(id) ?? 99].set_state(.Done { at: NOW - 1440 })
+    a.take_over(move next, .Script)
+    assert open_copies(a, series).len() == 1 && open_copies(a, series) != [id]
+    back(mut a)
+    assert open_copies(a, series) == [id] && a.can_redo()
+    on(mut a)
+    assert open_copies(a, series).len() == 1 && open_copies(a, series) != [id]
+}
+
+test "a template deleted again in the same minute is another deletion" {
+    let (a, id) = bins()
+    a.deletions = zonu.Deletions.new(.Some(std.u64.MAX))
+    let list = a.book.add_list("Trip")
+    let project = a.book.start_project_repeat(list, zonu.Repeat { every: .Week }, zonu.Rule {}, TODAY, TODAY, NOW) ?? 0
+    let minute = a.minute
+    for m in [id, project] { tell(mut a, .Repeat { act: .Delete { id: m } }) }
+    assert a.book.templates.todos[0].deletion == .Some(std.u64.MAX) && a.book.templates.lists[0].deletion == .Some(0)
+    tell(mut a, .Log { act: .AskEmpty })
+    assert a.erasing.len() == 2
+    // While the question is up, something else puts both back and deletes them again.
+    a.book.restore_templates([id, project], TODAY, minute)
+    assert a.book.templates.todos[0].trashed.is_none() && a.book.templates.todos[0].deletion.is_none() && a.book.templates.lists[0].deletion.is_none()
+    assert a.book.trash_templates([id, project, id], minute, mut a.deletions) && !a.book.trash_templates([id], minute, mut a.deletions)
+    assert a.book.templates.todos[0].deletion == .Some(1) && a.book.templates.lists[0].deletion == .Some(1) && a.book.templates.todos[0].trashed == .Some(minute)
+    tell(mut a, .Log { act: .Empty })
+    assert a.book.templates.todos.len() == 1 && a.book.templates.lists.len() == 1
+    tell(mut a, .Log { act: .AskEmpty })
+    tell(mut a, .Log { act: .Empty })
+    assert a.book.templates.todos.is_empty() && a.book.templates.lists.is_empty() && a.book.todos.len() == 1
 }
 
 test "undo in the list of templates lets go of one that isn't there any more" {

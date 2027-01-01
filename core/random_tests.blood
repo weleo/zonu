@@ -137,7 +137,8 @@ pub fn book(seed: u64, n: u64 = 30) -> zonu.Book {
     let masters = [x.todo.id for x in b.templates.todos if x.series().is_some()]
     if masters.len() > 2 {
         b.pause([masters[0]])
-        b.trash_templates([masters[1]], NOW)
+        let deletions = zonu.Deletions.new()
+        b.trash_templates([masters[1]], NOW, mut deletions)
     }
     b.mend()
     let _ = b.repeat_until(TODAY, NOW, Set.new<u64>())
@@ -595,7 +596,11 @@ pub fn History.is_on(h: History) -> bool { h.is_on }
 /// Whether nothing at all is in it, no copy of the book either.
 pub fn History.is_blank(h: History) -> bool { !h.is_on && !h.typed && h.back.is_empty() && h.on.is_empty() && h.off.is_empty() && h.run.is_none() && h.kept == zonu.Book {} }
 /// How many steps can be taken back.
-pub fn History.len(h: History) -> u64 { h.back.len() + if h.typed { 1 } else { 0 } }
+pub fn History.len(h: History) -> u64 {
+    let n: u64 = if h.typed { 1 } else { 0 }
+    for s in h.back { if !s.own { n += 1 } }
+    n
+}
 /// How many steps are behind the last one that is made, and the book as that left it. It is `b` as long as there was none.
 pub fn History.mark(h: History, b: zonu.Book) -> (u64, zonu.Book) { (h.back.len(), if h.is_on { h.kept.clone() } else { b.clone() }) }
 /// About how much memory the steps need, without the copy of the book.
@@ -624,6 +629,14 @@ pub fn Book.bare(b: zonu.Book) -> zonu.Book {
 /// Sends something that is no step, like the clock or a setting. Whatever that sends to the Logbook went there in all of
 /// `books` as well, which are those after each step. Log Completed is no step any more if nothing is left of it.
 pub fn App.tell_own(mut a: zonu.App, msg: zonu.Msg, mut books: Vec<zonu.Book>) {
+    let old = a.book.clone()
+    a.begin_repeats()
+    if !a.book.same(old) {
+        // A day brought copies. They are no step, and from now on the last book has them.
+        let last = books.len() - 1
+        assert a.is_now(a.book, books[last])
+        books[last] = a.book.clone()
+    }
     let (log, before) = (a.book.prefs.log, a.book.clone())
     zonu.app_tests.tell(mut a, msg.clone())
     let night = a.today * 1440 - 1
@@ -644,6 +657,45 @@ pub fn App.tell_own(mut a: zonu.App, msg: zonu.Msg, mut books: Vec<zonu.Book>) {
         if left.is_empty() || snoozed || !left[left.len() - 1].same(b) { left.push(move b) }
     }
     books = move left
+}
+
+/// Whether `b` is `expected` with whatever the days since then have brought by themselves. Those copies may have other numbers.
+pub fn App.is_now(a: zonu.App, b: zonu.Book, expected: zonu.Book) -> bool {
+    if b.same(expected) { return true }
+    let e = zonu.Book { next_id: a.book.next_id, prefs: a.book.prefs, ..expected.clone() }
+    let _ = e.repeat_until(a.today, a.minute, Set.new<u64>())
+    b.bare().numbered() == e.bare().numbered()
+}
+
+/// Every copy gets a number that says only where it stands.
+priv fn Book.numbered(b: zonu.Book) -> zonu.Book {
+    let out = b.clone()
+    let now = Map.new<u64, u64>()
+    let n: u64 = 1_000_000_000
+    for t in b.todos { if t.template.is_some() { now.insert(t.id, n); n += 1 } }
+    for l in b.lists {
+        if l.template.is_none() { continue }
+        now.insert(l.id, n)
+        n += 1
+        for h in b.headings { if h.list == l.id { now.insert(h.id, n); n += 1 } }
+        for t in b.todos { if t.list == l.id { now.insert(t.id, n); n += 1 } }
+    }
+    for t in mut out.todos {
+        if now.contains(t.id) { t.created = 0 }
+        t.id = now.lookup(t.id) ?? t.id
+        t.list = now.lookup(t.list) ?? t.list
+        if t.heading is .Some(h) { t.heading = .Some(now.lookup(h) ?? h) }
+        if t.follows is .Some(f) { t.follows = .Some(now.lookup(f) ?? f) }
+    }
+    for h in mut out.headings { h.id = now.lookup(h.id) ?? h.id; h.list = now.lookup(h.list) ?? h.list }
+    for l in mut out.lists {
+        if now.contains(l.id) { l.created = .None }
+        l.id = now.lookup(l.id) ?? l.id
+        if l.follows is .Some(f) { l.follows = .Some(now.lookup(f) ?? f) }
+    }
+    for id in mut out.order { id = now.lookup(id) ?? id }
+    for id in mut out.today { id = now.lookup(id) ?? id }
+    out
 }
 
 /// Whether two books are the same to someone who took everything back. This is what undo and redo promise.

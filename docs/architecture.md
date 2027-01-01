@@ -98,7 +98,7 @@ take an action back, and nothing else may do so.
 in the middle of the history and never passes behind it. Something that erases for good, or whose source is gone afterwards, is a
 `Deed.Final`. It ends the history with `App.end_history`, which is the one call for that: steps in both directions, the copy of the book, what
 is being typed, the offer in the toast, and comments kept for something that is gone. Code that changes the book for good without a message
-calls it itself. Today only Empty Trash does this, if it erased something, and a new day, if it brings copies of repeating to-dos.
+calls it itself. Today only Empty Trash does this, if it erased something.
 
 **Before each step the gate looks whether the book is still what the last step left.** If not, something changed it behind the history, and the
 history ends there instead of taking that into the next step. With 10,000 to-dos this takes 0.3 to 0.4 ms for each step, and nothing for a letter, a
@@ -132,7 +132,10 @@ Not covered: what is being composed in a search or a date, which isn't saved any
   The repeat that completing makes belongs to the completing.
 - Saving the Repeat dialog, pausing, resuming, stopping, deleting a template and putting it back is one step each, with the copies that come or go
   at once. A repeat typed in a title belongs to the step of the title (`History.take_all`).
-- Copies that a new day brings are no step. They come before anything else is done on that day (`App.begin_repeats`) and end the history if there are any.
+- Copies that a new day brings are no step and end nothing. They come before anything else is done on that day (`App.begin_repeats`), and the
+  history keeps them beside the steps (`History.bring`). Undo of a step from before takes them out with it, and then those that belong to today come
+  again, with the numbers they had (`App.bring_again`). So taking back that a copy was completed also takes back the one that came after it. What was
+  done to such a copy is a later step, so that is taken back first and nothing of it is lost.
 - What is called looking leaves the book alone. `tell` in `core/app_tests.blood` checks that for every message a test sends, except for words that
   were already being composed and `#words` that become tags: those must be steps. It doesn't check messages that are steps, the clock, or settings.
 - Nothing tidies the book between undo and redo. A new to-do that is empty because of undo stays until redo or a person changes that.
