@@ -37,6 +37,10 @@ Zonu was called Ding until 0.1.0. What that version had is in
   In Alfred, type `+` to add a to-do with the Zonu workflow.
 - Tick off a to-do or a checklist item and you’ll feel a tap on a Force Touch trackpad. New to-dos slide into place,
   completed ones make way for the next, and Quick Add fades in. With Reduce Motion on, these changes are instant.
+- Zonu now speaks French, Italian, Spanish, Russian, Japanese, and Simplified and Traditional Chinese, besides English and
+  German. It follows your Mac’s language, or the one you choose for Zonu in System Settings → General → Language & Region.
+- Type dates in your language, in titles and in the date pickers: “Appeler mamie demain”, “Pagar el alquiler cada mes”,
+  “明日おばあちゃんに電話”. English dates are always understood too.
 
 ### Changed
 
