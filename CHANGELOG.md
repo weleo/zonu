@@ -26,6 +26,12 @@ Zonu was called Ding until 0.1.0. What that version had is in
   and pulling a list down with the trackpad open it too.
 - ⇧⌘O shows all lists to go to, ⌘← goes back to where you were, with the tags you had filtered by, and ⌃⌥⌘↑ and ⌃⌥⌘↓ go to
   the list above or below. Page Up, Page Down, Home and End scroll the list.
+- Make the window as narrow as one list. The sidebar steps aside by itself and comes back when there is room. Drag its edge to
+  any width, double-click it for the usual one, or swipe with two fingers to hide and show it. Settings → General says
+  whether the window keeps its width.
+- Zonu opens where you left it: the same place on the screen, the same size and the same page.
+- The toolbar has New To-Do, When, Move and Quick Search, and what doesn’t fit is under More, with Scene and Print. Rest the
+  pointer on a button to see its shortcut. ⌥⌘T hides the toolbar.
 - Continue Search also finds finished projects. Press Return or ⌘→ to open one with everything in it.
 - Repeats have a dialog of their own (⇧⌘R): on several weekdays, on dates, the last day or the third Tuesday of a month,
   regularly or counted from when you were done, with an end, a deadline, a reminder and the next dates to check. Or type it:
