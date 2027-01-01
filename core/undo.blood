@@ -469,9 +469,12 @@ struct Step {
 }
 
 /// Something that is being typed, or set bit by bit. All of it is one step, which is made when it ends. It is about one
-/// field of the to-do that is open in `here`, or about its subtask `id`.
+/// field of the to-do that is open in `here`, or about its subtask `id`, or about the note of project `id`.
 @derive(Copy, Eq)
 struct Run { what: zonu.What, id: u64, here: Here, emptied: bool = false }
+
+/// Whether it is the note of project `id`, which is written over its page. No to-do is open then.
+fn Run.is_project(r: Run) -> bool { r.what is .Note && r.here.open == 0 }
 
 /// Whether the field that `r` is about says the same in both.
 fn Run.is_same(r: Run, x: zonu.Todo, y: zonu.Todo) -> bool {
@@ -523,6 +526,10 @@ fn snoozes_but(off: Vec<zonu.PutOff>, id: u64) -> Vec<zonu.PutOff> { [p for p in
 /// Makes that field in `b`, and the snooze that goes with a reminder, what it was in `kept`.
 fn Run.take_out(r: Run, mut b: zonu.Book, mut off: Vec<zonu.PutOff>, kept: zonu.Book, was: Vec<zonu.PutOff>) {
     let id = r.here.open
+    if r.is_project() {
+        if kept.list_ix(r.id) is .Some(i) && b.list_ix(r.id) is .Some(k) { b.lists[k].note = kept.lists[i].note.clone() }
+        return
+    }
     // The tags that were made for it as well.
     if r.what is .Add | .Title && b.todo_ix(id) is .Some(k) {
         let mine = [x for x in b.todos[k].tags if !kept.tags.any({ t => t.id == x })]
@@ -545,6 +552,7 @@ fn Run.take_out(r: Run, mut b: zonu.Book, mut off: Vec<zonu.PutOff>, kept: zonu.
 /// looks at nothing but this to-do.
 fn Run.changed(r: Run, kept: zonu.Book, was: Vec<zonu.PutOff>, now: zonu.Book, off: Vec<zonu.PutOff>) -> bool {
     let id = r.here.open
+    if r.is_project() { return kept.list_ix(r.id) is .Some(i) && now.list_ix(r.id) is .Some(k) && kept.lists[i].note != now.lists[k].note }
     // A new to-do is there once something is in it, and gone again without that.
     if kept.todo_ix(id).is_some() != now.todo_ix(id).is_some() { return true }
     let (.Some(i), .Some(k)) = (kept.todo_ix(id), now.todo_ix(id)) else { return false }
@@ -579,6 +587,16 @@ fn Run.is_all(r: Run, changes: Vec<Change>, was: Vec<zonu.PutOff>, now: zonu.Boo
     if !(if r.what is .Reminder { snoozes_but(was, id) == snoozes_but(off, id) } else { was == off }) { return false }
     if changes.is_empty() { return true }
     if r.what is .Add { return changes.all({ c => is_new(c, r.id, now) }) }
+    if r.is_project() {
+        if changes.len() != 1 { return false }
+        let .Lists { p } = changes[0] else { return false }
+        if !p.spots.is_empty() || !p.fresh.is_empty() || p.values.len() != 1 || p.values[0].id != r.id { return false }
+        let .Some(k) = now.list_ix(r.id) else { return false }
+        let x = p.values[0].clone()
+        x.note = now.lists[k].note.clone()
+        Item.own(mut x, now.lists[k])
+        return x == now.lists[k]
+    }
     if changes.len() != (if r.what is .Title && changes.any({ c => c.is_new_tags(id, now) }) { 2 } else { 1 }) { return false }
     let .Todos { p } = changes[0] else { return false }
     if !p.spots.is_empty() || !p.fresh.is_empty() || p.values.len() != 1 || p.values[0].id != id { return false }
@@ -708,7 +726,7 @@ fn send_all(mut steps: Vec<Step>, upto: i64, least: i64, logged: Option<i64>) {
         let at = next
         for c in steps[i].changes { if c is .Rest { it } { next = it.logged } }
         // Log Completed did nothing but this. If all of it went there anyway, taking it back would do nothing.
-        over[i] = steps[i].what is .Log && next == at && !steps[i].changes.any({ c => c.waits(upto) })
+        over[i] = (steps[i].what is .Log | .Assistant { log: true }) && next == at && !steps[i].changes.any({ c => c.waits(upto) })
     }
     let k: u64 = 0
     steps.retain { _ => { k += 1; !over[k - 1] } }
@@ -879,6 +897,8 @@ pub fn History.walk(mut h: History, on: bool, mut b: zonu.Book, mut off: Vec<zon
     let last = if on { (try h.on.pop()).ok() } else { (try h.back.pop()).ok() }
     let .Some(s) = move last else { return .None }
     let Step { what, here, changes, off: put_off, .. } = move s
+    // An import brings its own Trash, with the numbers from the file.
+    let redo_trash = on && what != .Import && changes.any({ c => c is .TrashedTodos { .. } | .TrashedLists { .. } })
     if !apply(mut b, move changes) {
         // `kept` is still the book as it was.
         b = zonu.Book { next_id: b.next_id, prefs: b.prefs, prefs_more: b.prefs_more.clone(), seen_day: b.seen_day, ..h.kept.clone() }
@@ -899,7 +919,7 @@ pub fn History.walk(mut h: History, on: bool, mut b: zonu.Book, mut off: Vec<zon
         h.off = o.clone()
         was = .Some(std.mem.replace(mut off, move o))
     }
-    if on { b.deleted_again(h.kept, mut deletions) }
+    if redo_trash { b.deleted_again(h.kept, mut deletions) }
     let back = look(mut h.kept, b)
     h.push(!on, what, here, move back, move was)
     .Some(Trace { what, here })
