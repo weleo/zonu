@@ -1,0 +1,158 @@
+/// The command line of the tool: words into one request, and its answer into lines.
+namespace zonu.cli
+
+pub enum Order {
+    Help
+    Version
+    Mcp
+    Ask { tool: str, arguments: str, json: bool }
+    /// The word that makes no sense, for the message.
+    Wrong { word: str }
+}
+
+/// A JSON object, one member after the other.
+priv struct Fields { text: str = "" }
+
+priv fn Fields.raw(mut f: Fields, key: str, value: str) {
+    f.text.push(if f.text.is_empty() { "{" } else { "," })
+    f.text.push("\"$key\":$value")
+}
+
+priv fn Fields.put(mut f: Fields, key: str, value: str) { f.raw(key, std.json.encode(value)) }
+
+priv fn Fields.close(f: Fields) -> str { if f.text.is_empty() { "{}" } else { "${f.text}}" } }
+
+/// Options with a value, and the parameter they fill in.
+const LIST: [(str, str); 4] = [("--project", "project_id"), ("--area", "area_id"), ("--tag", "tag"), ("--limit", "limit")]
+const SEARCH: [(str, str); 1] = [("--limit", "limit")]
+const ADD: [(str, str); 6] = [("--notes", "notes"), ("--when", "when"), ("--deadline", "deadline"), ("--project", "project_id"), ("--area", "area_id"), ("--tags", "tags")]
+const UPDATE: [(str, str); 8] = [("--title", "title"), ("--notes", "notes"), ("--append-notes", "append_notes"), ("--when", "when"), ("--deadline", "deadline"), ("--project", "project_id"), ("--area", "area_id"), ("--tags", "tags")]
+
+/// `args` without the program's own name.
+pub fn parse(args: [str]) -> Order {
+    if args.len() == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" { return .Help }
+    let command = args[0].clone()
+    if command == "version" || command == "--version" { return if args.len() == 1 { .Version } else { .Wrong { word: args[1].clone() } } }
+    if command == "mcp" { return if args.len() == 1 { .Mcp } else { .Wrong { word: args[1].clone() } } }
+    let (tool, options): (str, Vec<(str, str)>) = match command {
+        "list" => ("list_items", LIST.to_vec())
+        "show" => ("get_item", [])
+        "search" => ("search_items", SEARCH.to_vec())
+        "add" => ("create_todo", ADD.to_vec())
+        "update" => ("update_todo", UPDATE.to_vec())
+        "complete" => ("complete_item", [])
+        "cancel" => ("cancel_item", [])
+        "delete" => ("delete_item", [])
+        "restore" => ("restore_item", [])
+        _ => return .Wrong { word: move command }
+    }
+    let f = Fields {}
+    let words: Vec<str> = []
+    let seen = Set.new<str>()
+    let (json, plain) = (false, false)
+    let i = 1u64
+    while i < args.len() {
+        let word = args[i].clone()
+        i += 1
+        if plain || !word.starts_with("--") { words.push(move word); continue }
+        if word == "--" { plain = true; continue }
+        if !seen.insert(word.clone()) { return .Wrong { word: move word } }
+        if word == "--json" { json = true; continue }
+        if word == "--all" && command == "list" { f.raw("include_finished", "true"); continue }
+        if word == "--starred" && command == "add" { f.raw("starred", "true"); continue }
+        let .Some(k) = options.find_index({ o => o.0 == word }) else { return .Wrong { word: move word } }
+        if i >= args.len() { return .Wrong { word: move word } }
+        let value = args[i].clone()
+        i += 1
+        match options[k].1 {
+            "limit" => {
+                let .Some(n) = zonu.command.number(value) else { return .Wrong { word: move value } }
+                f.raw("limit", "$n")
+            }
+            "tags" => {
+                let names = [std.json.encode(t.trim().clone()) for t in value.split(",") if !t.trim().is_empty()]
+                f.raw("tags", "[${std.text.join(names, ",")}]")
+            }
+            _ => f.put(options[k].1, value)
+        }
+    }
+    match command {
+        "list" => {
+            if words.len() > 1 { return .Wrong { word: words[1].clone() } }
+            if words.len() == 1 { f.put("list", words[0]) }
+        }
+        // What somebody writes without quotes is still one title.
+        "search" | "add" => {
+            if words.is_empty() { return .Wrong { word: move command } }
+            f.put(if command == "add" { "title" } else { "query" }, std.text.join(words, " "))
+        }
+        _ => {
+            if words.len() != 1 { return .Wrong { word: if words.len() > 1 { words[1].clone() } else { move command } } }
+            f.put("id", words[0])
+        }
+    }
+    .Ask { tool, arguments: f.close(), json }
+}
+
+priv fn hidden(c: u32) -> bool {
+    c < 32 || c >= 127 && c < 160 || c == 0x61c || c >= 0x200b && c <= 0x200f || c >= 0x2028 && c <= 0x202e || c >= 0x2066 && c <= 0x2069 || c == 0xfeff
+}
+
+/// Escape rather than remove these characters in machine-readable output. JSON strings still round-trip.
+fn safe_json(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for c in text.chars() {
+        if hidden(c) {
+            out.push_str("\\u")
+            for shift in [12u32, 8, 4, 0] { out.push_byte("0123456789abcdef".byte(((c >> shift) & 15).to_u64())) }
+        } else { let _ = out.push_scalar(c) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Nothing in a title may steer the terminal: no escape sequences, and no turning round of what follows.
+pub fn clean(text: str, lines: bool = false) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for c in text.chars() {
+        if c == 10 && lines { out.push_str("\n"); continue }
+        if hidden(c) { out.push_str(" ") } else { let _ = out.push_scalar(c) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn line(x: zonu.assistant.Item) -> str {
+    let box = match x.status { "completed" => "[x]", "canceled" => "[-]", _ => "[ ]" }
+    let parts: Vec<str> = ["${x.id}  $box  ${clean(x.title)}"]
+    if x.project is .Some(p) { parts.push(clean(p.title)) } else if x.area is .Some(p) { parts.push(clean(p.title)) }
+    if !x.when.is_empty() { parts.push(x.when.clone()) }
+    if !x.deadline.is_empty() { parts.push("! ${x.deadline}") }
+    for t in x.tags { parts.push("#${clean(t)}") }
+    std.text.join(parts, "  ")
+}
+
+@derive(std.Json)
+priv struct Rows { total: u64 = 0, items: Vec<zonu.assistant.Item> = [] }
+
+@derive(std.Json)
+priv struct One { item: zonu.assistant.Item }
+
+/// The answer for people. One that isn't understood is shown as it came, without anything that steers.
+pub fn show(l: zonu.Lang, tool: str, result: str) -> str {
+    if tool == "list_items" || tool == "search_items" {
+        let .Ok(rows) = try std.json.decode<Rows>(result) else { return clean(result) }
+        if rows.items.is_empty() { return l.cli_nothing() }
+        let out = [line(x) for x in rows.items]
+        if rows.total > rows.items.len() { out.push(l.cli_more(rows.items.len(), rows.total)) }
+        return std.text.join(out, "\n")
+    }
+    if tool == "get_item" {
+        let .Ok(x) = try std.json.decode<zonu.assistant.Item>(result) else { return clean(result) }
+        let out: Vec<str> = [line(x)]
+        if x.notes is .Some(n) && !n.is_empty() { out.push(clean(n, true)) }
+        for s in x.checklist { out.push("  ${if s.done { "[x]" } else { "[ ]" }}  ${clean(s.title)}") }
+        for c in x.comments { out.push("  ${c.at}  ${clean(c.text)}") }
+        return std.text.join(out, "\n")
+    }
+    let .Ok(one) = try std.json.decode<One>(result) else { return clean(result) }
+    line(one.item)
+}
