@@ -363,70 +363,96 @@ test "assistant access leaves an active editor alone between keystrokes" {
     }
 }
 
-test "Undo of an import cannot erase a later assistant edit" {
+/// Asks as the socket does, with the book saved.
+fn told(mut a: zonu.App, tool: str, arguments: str) -> str needs { ui.WindowHost, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Env } {
+    let .Ok(tmp) = move try std.r#test.TempDir.new_in(NEAR, "zonu") else { return "no folder" }
+    defer { let _ = try std.r#test.TempDir.close(move tmp) }
+    let .Ok(home) = move try zonu.store.Home.enter(.Stable, tmp.path()) else { return "no home" }
+    defer zonu.store.Home.leave(move home)
+    a.assistant = save(home.source(), true) ?? Settings {}
+    a.dirty = false
+    let r = ui.app.Runner.open_headless<zonu.host.Win, zonu.Msg>()
+    defer r.close()
+    let budget = zonu.link.Budget {}
+    let call = Call { token: a.assistant.token.clone(), tool: tool.clone(), arguments: arguments.clone() }
+    match try handle(mut r, mut a, home, mut budget, call, true) {
+        .Ok(done) => done.0.clone()
+        .Err(f) => f.code.name()
+    }
+}
+
+fn back(mut a: zonu.App) { let cmds = ui.Cmds.new<zonu.Msg>(); a.update(.Past { act: .Back }, mut cmds) }
+fn on(mut a: zonu.App) { let cmds = ui.Cmds.new<zonu.Msg>(); a.update(.Past { act: .On }, mut cmds) }
+
+test "Undo restores the book after an assistant create, and a batch is one step" {
     provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
-        let tmp = std.r#test.TempDir.new_in(NEAR, "zonu")?
-        defer std.r#test.TempDir.close(move tmp)?
-        let home = zonu.store.Home.enter(.Stable, tmp.path())?
-        defer zonu.store.Home.leave(move home)
-        let a = zonu.App { book: zonu.Book.new(), assistant: save(home.source(), true)? }
+        let a = zonu.App { book: zonu.Book.new() }
+        assert told(mut a, "create_todo", r#"{"title":"Undo this"}"#).starts_with("+") && a.book.todos.len() == 1
+        assert a.past.len() == 1 && a.past.next(false) == .Some(.Assistant)
+        let made = a.book.clone()
+        back(mut a)
+        assert a.book.todos.is_empty() && !a.can_undo()
+        on(mut a)
+        assert a.book.same(made)
+        told(mut a, "batch_json", r#"{"items":[{"type":"project","attributes":{"title":"Trip","items":[{"type":"to-do","attributes":{"title":"Pack"}}]}},{"type":"to-do","attributes":{"title":"Loose"}}]}"#)
+        assert a.book.todos.len() == 3 && a.past.len() == 2
+        back(mut a)
+        assert a.book.same(made)
+        // What is only read or refused is no step, and leaves the way forward open.
+        told(mut a, "list_items", "{}")
+        assert told(mut a, "create_todo", "{}") == "invalid" && a.can_redo()
+    }
+}
+
+test "what an assistant did on top of an import, a completion or Log Completed comes back first" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let a = zonu.App { book: zonu.Book.new() }
         let cmds = ui.Cmds.new<zonu.Msg>()
         let incoming = zonu.Book.new()
         incoming.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "Imported" })
         a.update(.Exchange { act: .Take { found: [zonu.import.Found { kind: .Zonu, book: move incoming }] } }, mut cmds)
-        home.save(a.book, false)?
-        a.dirty = false
         let id = a.book.todos[0].id
-        assert a.can_undo()
-        let call = Call { token: a.assistant.token.clone(), tool: "update_todo", arguments: "{\"id\":$id,\"title\":\"Changed\"}" }
-        let r = ui.app.Runner.open_headless<zonu.host.Win, zonu.Msg>()
-        defer r.close()
-        let budget = zonu.link.Budget {}
-        let _ = handle(mut r, mut a, home, mut budget, call, true)?
+        told(mut a, "update_todo", "{\"id\":$id,\"title\":\"Changed\"}")
         assert a.book.todos[0].title == "Changed"
-        a.update(.Undo, mut cmds)
-        assert a.book.todos.len() == 1 && a.book.todos[0].title == "Changed"
+        back(mut a)
+        assert a.book.todos[0].title == "Imported"
+        back(mut a)
+        assert a.book.todos.is_empty()
+        // Logging, on top of the person's completion.
+        let b = zonu.App { book: zonu.Book.new() }
+        b.book.prefs.log = .ByHand
+        let ids = [b.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: name.clone() }) for name in ["A", "B"]]
+        b.act(ids, .Done, mut cmds)
+        b = zonu.App { book: b.book.clone(), today: b.today, minute: b.minute }
+        b.deletions = zonu.Deletions.new(.Some(7))
+        told(mut b, "log_completed", "{}")
+        assert b.past.len() == 1 && !b.book.has_waiting() && b.lingering.is_empty()
+        told(mut b, "delete_item", "{\"id\":${ids[0]}}")
+        told(mut b, "delete_item", "{\"id\":${ids[1]}}")
+        // Two deletions, each with a number of its own, also in the same minute.
+        assert b.book.trash.todos.len() == 2 && b.book.trash.todos[0].deletion.is_some() && b.book.trash.todos[0].deletion != b.book.trash.todos[1].deletion
+        back(mut b)
+        assert b.book.trash.todos.len() == 1
+        back(mut b)
+        assert b.book.trash.todos.is_empty() && !b.book.has_waiting()
+        back(mut b)
+        assert b.book.has_waiting() && b.book.todos.len() == 2 && !b.can_undo()
     }
 }
 
-test "logging through an assistant retires the conflicting completion undo" {
+test "a setting an assistant changes is no step, and the steps before it stay" {
     provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
-        let tmp = std.r#test.TempDir.new_in(NEAR, "zonu")?
-        defer std.r#test.TempDir.close(move tmp)?
-        let home = zonu.store.Home.enter(.Stable, tmp.path())?
-        defer zonu.store.Home.leave(move home)
-        let a = zonu.App { book: zonu.Book.new(), assistant: save(home.source(), true)? }
-        let cmds = ui.Cmds.new<zonu.Msg>()
+        let a = zonu.App { book: zonu.Book.new() }
         a.book.prefs.log = .ByHand
-        let ids = [a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: name.clone() }) for name in ["A", "B"]]
-        a.act(ids, .Done, mut cmds)
-        home.save(a.book, false)?
-        a.dirty = false
-        assert a.can_undo() && a.book.has_waiting()
-        let call = Call { token: a.assistant.token.clone(), tool: "log_completed" }
-        let r = ui.app.Runner.open_headless<zonu.host.Win, zonu.Msg>()
-        defer r.close()
-        let budget = zonu.link.Budget {}
-        let _ = handle(mut r, mut a, home, mut budget, call, true)?
-        a.update(.Undo, mut cmds)
-        assert a.book.todos.all({ t => a.book.shelf().has(t) }) && a.lingering.is_empty()
+        told(mut a, "create_todo", r#"{"title":"One"}"#)
+        let id = a.book.todos[0].id
+        told(mut a, "complete_item", "{\"id\":$id}")
+        assert a.past.len() == 2 && a.book.has_waiting()
+        assert told(mut a, "update_settings", r#"{"log":"at_once","theme":"dark"}"#).starts_with("+")
+        assert a.past.len() == 2 && !a.book.has_waiting() && a.book.shelf().has(a.book.todos[0])
+        back(mut a)
+        assert !a.book.todos[0].is_done() && a.book.prefs.log is .AtOnce && a.book.prefs.theme is .Dark
+        back(mut a)
+        assert a.book.todos.is_empty() && a.book.prefs.theme is .Dark
     }
-}
-
-test "Undo of an earlier Log Completed cannot unlog a later assistant completion" {
-    let a = start()
-    a.book.prefs.log = .ByHand
-    a.book.add(zonu.Todo { id: 0, list: 1, title: "First", done_at: .Some(a.minute), pending: .Some(.Yes) })
-    let second = a.book.add(zonu.Todo { id: 0, list: 1, title: "Second" })
-    let cmds = ui.Cmds.new<zonu.Msg>()
-    a.update(.Log { act: .All }, mut cmds)
-    assert a.can_undo()
-    for (tool, args) in [("complete_item", "{\"id\":$second}"), ("log_completed", "{}")] {
-        let c = run(a, tool, args, { _ => 0 })?
-        let .Some(next) = c.applied.book else { assert false; return }
-        zonu.link.install(mut a, next.clone(), c.applied.result.ids)
-    }
-    assert a.book.shelf().has(a.book.todos[1])
-    a.update(.Undo, mut cmds)
-    assert a.book.shelf().has(a.book.todos[1])
 }
