@@ -6,8 +6,6 @@ const AUTO: u64 = 12
 // Two undo copies each for populated books and for empty books.
 const UNDO_END: u64 = AUTO + 2
 const EMPTY_END: u64 = UNDO_END + 2
-// More automatic copies. They came later, and 0.3.0 leaves them alone.
-const SLOTS: u64 = EMPTY_END + 4
 /// The newest copy on each of this many days is never replaced to make room.
 const DAYS: u64 = 10
 const PART: str = ".copy.part"
@@ -113,13 +111,18 @@ pub fn Copy.before(c: Copy) -> bool { c.slot >= AUTO && c.slot < EMPTY_END }
 
 fn name(slot: u64) -> str { "copy-$slot.zonu" }
 
-/// Backups are stricter than opening an old book. Never rotate history for something
-/// that needs repairs, has reused ids or has lost its last to-do.
+/// Only the two slots for restores from empty accept a book without live to-dos here.
 fn checked(text: str, empty: bool) -> Option<zonu.Book> {
+    let b = readable(text)?
+    if b.todos.is_empty() == empty { .Some(move b) } else { .None }
+}
+
+/// Never rotate history for a book that needs repairs or has reused ids.
+fn readable(text: str) -> Option<zonu.Book> {
     let repaired = false
     let b = (try zonu.keep.read(text, mut repaired)).ok()?
     if repaired { return .None }
-    if b.version != 1 || b.todos.is_empty() != empty || b.next_id == std.u64.MAX || b.list_ix(zonu.INBOX) is .None { return .None }
+    if b.version != 1 || b.next_id == std.u64.MAX || b.list_ix(zonu.INBOX) is .None { return .None }
     let ids = Set.new<u64>()
     for l in b.lists {
         if !ids.insert(l.id) || l.folder != 0 && b.folder_ix(l.folder) is .None { return .None }
@@ -186,7 +189,7 @@ fn verified(owner: str, slot: u64, data: str) -> Option<(Copy, u64)> {
 
 fn unpack(owner: str, slot: u64, data: str) -> Option<(Copy, zonu.Book)> {
     let (copy, at) = verified(owner, slot, data)?
-    let book = checked(data[at..], slot >= UNDO_END && slot < EMPTY_END)?
+    let book = if slot >= DAILY { readable(data[at..])? } else { checked(data[at..], slot >= UNDO_END && slot < EMPTY_END)? }
     copy.count = book.todos.len()
     .Some((move copy, move book))
 }
@@ -268,7 +271,7 @@ pub fn Source.copies(h: Source) -> Vec<Copy> needs { std.os.Libc, std.sys.Fs } f
     scan(d, owner, true).copies
 }
 
-fn automatic() -> Vec<u64> { [slot for slot in 0..SLOTS if slot < AUTO || slot >= EMPTY_END] }
+fn automatic() -> Vec<u64> { [slot for slot in 0..DAILY if slot < AUTO || slot >= EMPTY_END] }
 
 /// Use free space first. Among the copies in `slots` protect the newest on each of the last `protect` days
 /// represented, then replace the oldest of the rest.
@@ -302,7 +305,7 @@ fn put_copy(d: std.os.DirFd, owner: str, copies: [Copy], at: i64, text: str, slo
 /// The next time the worker should look. A changed file seen inside the hour
 /// still gets its turn even if the user leaves the window alone afterwards.
 @derive(Copy)
-pub struct Next { at: i64, pending: bool = false }
+pub struct Next { at: i64, pending: bool = false, daily: Option<i64> = .None }
 
 /// Run on a worker. Read a single atomically saved generation, never clone the UI book.
 pub fn Source.backup(h: Source, minute: i64) -> Next needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
@@ -315,7 +318,8 @@ pub fn Source.backup(h: Source, minute: i64) -> Next needs { std.os.Libc, std.sy
     } }
     let .Some(bytes) = move live else { return Next { at: minute } }
     let text = bytes.to_str() catch { _ => fail std.sys.io(.Invalid, LIVE) }
-    if checked(text, false) is .None { return Next { at: minute + 1 } }
+    let .Some(book) = readable(text) else { return Next { at: minute + 1 } }
+    let extra = book.todos.is_empty()
     let owner = shelf(h)
     let d = open(h, dir, owner, true)?
     defer std.os.DirFd.close_quiet(move d)
@@ -324,23 +328,27 @@ pub fn Source.backup(h: Source, minute: i64) -> Next needs { std.os.Libc, std.sy
         // A clock adjustment can put an earlier backup in the future.
         if c.before() || c.minute > minute { continue }
         let same = pack(owner, c.slot, c.seq, c.minute, text).starts_with(c.seal)
-        if minute - c.minute < 60 { return Next { at: c.minute + 60, pending: !same } }
-        if same { return Next { at: minute } }
+        // A quiet or empty copy never makes changed work wait for the next hour.
+        let waits = same || extra || c.slot < DAILY
+        if waits && minute - c.minute < 60 { return after_copy(c.slot, c.minute, !same) }
+        if same && minute - c.minute < DAY { return after_copy(c.slot, c.minute) }
+        extra = extra || same
         break
     }
-    let .Some(slot) = next_slot(catalog, automatic(), DAYS, .None) else { fail std.sys.io(.Invalid, owner) }
+    let slots = if extra { daily_slots() } else { automatic() }
+    let .Some(slot) = next_slot(catalog, slots, DAYS, .None) else { fail std.sys.io(.Invalid, owner) }
     // Before evicting a sealed copy make sure a different one would actually open.
     // If the newest one fails to decode, reuse its slot instead.
     if catalog.copies.any({ c => c.slot == slot }) {
         for c in catalog.copies {
-            if c.before() || c.slot == slot { continue }
+            if !slots.contains(c.slot) || c.slot == slot { continue }
             let .Some(data) = read_data(d, c.slot)? else { fail std.sys.io(.Invalid, owner) }
             if unpack(owner, c.slot, data) is .None { slot = c.slot }
             break
         }
     }
     put_copy(d, owner, catalog.copies, minute, text, slot)?
-    Next { at: minute + 60 }
+    after_copy(slot, minute)
 }
 
 /// The old state must be durable before the replacement begins. Empty books have
@@ -409,10 +417,11 @@ pub struct Schedule {
     pub changed: bool = true
     running: bool = false
     at: i64 = 0
+    daily: Option<i64> = .None
 }
 
 pub fn Schedule.request(mut s: Schedule, jobs: std.sync.Channel<i64>, minute: i64) {
-    if !s.changed || s.running || minute < s.at && minute + 60 >= s.at { return }
+    if s.running || !s.due(minute) { return }
     if jobs.try_send(minute) is .Ok(_) {
         s.running = true
         s.changed = false
@@ -425,6 +434,7 @@ pub fn Schedule.finish(mut s: Schedule, done: std.sync.Channel<Option<Next>>, mi
     s.running = false
     if (done.recv() ?? .None) is .Some(next) {
         s.at = next.at
+        s.daily = next.daily
         s.changed = s.changed || next.pending
         return true
     }
