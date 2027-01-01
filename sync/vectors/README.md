@@ -2,10 +2,26 @@
 
 ## Changes
 
-Revision 6 changes only the written form of the Sync ID. Keys, envelope and schema are unchanged.
+Revision 7 follows the review of the encryption. It changes keys, envelope and requests, and nothing written by an
+earlier revision can be read. Sync was never switched on, so versions stay at 1.
+
+- M1: sign every request with an Ed25519 key instead of sending a bearer token. Book = SHA-256 of the public key.
+  A 410 only counts with the book in its body.
+- M3, M4, L4: key id has a fixed width of four bytes. Each record has its own AES key, derived from its ID.
+  AAD ends with the book. Bodies and values get three bytes less.
+- M2, H2: say what is damage and what is newer. A damaged header no longer passes for a newer one. A newer
+  schema inside an authentic envelope is newer and not damage. Add newerEnvelopes to envelope.json.
+- M5: the cursor moves from the query into the body. Events take no cursor.
+- H1: keep high-water marks per epoch, report a server that went back, bound restarts.
+
+Revision 6 changes the written form of the Sync ID and how next occurrences get their IDs. Keys and envelope are unchanged.
+Nobody has used an earlier one, as sync has never been switched on.
 
 - Write the same 16 bytes in 28 base32 characters with a check. Update id.json with typing
   variants and reasons for refusing an input.
+- Next occurrences and copied children: hash the previous ID instead of counting up, so two series can't meet under one ID.
+  Update order.json and merge.json.
+- Add to-do 40 (previous), since that can't be told from the ID, and 41 (repeat day, with its due date) for projects and to-dos.
 
 Revision 5 corrections to f537b48. No layout changes.
 
@@ -45,7 +61,7 @@ Revision 3 superseded 8a2ff6d.
   Compacted receipts may expire after 30 days.
 - F4–F5: stop on damaged records, remember skipped sequences, check gapless coverage and
   the whole snapshot manifest before advancing. Added invalid replies and mixed acks.
-- F7: derive copied child IDs to prevent duplicates. Reserve to-do 14 because made uses local IDs.
+- F7: derive copied child IDs to prevent duplicates. Made uses local IDs and stays local.
 - F9: remember deleted book hashes permanently to prevent accidental recreation.
 - F10–F11: define the single-value limit, separate staging allowance, expiry, concurrent
   commits and retry rules. This keeps a large edit or interrupted upload from blocking sync.
@@ -76,11 +92,13 @@ and bytes respectively. Reject trailing bytes, truncation and any non-canonical 
   with `have` = count below 28, `long` above 28). Refuse with `check` unless N mod 4093 = 1
   **and** N mod 4096 < 4093. Otherwise c + 4093 could spell the same secret when c ≤ 2.
   Recover S = floor(N / 4096) as exactly 16 bytes. Derive keys from these bytes alone.
-- HKDF-SHA256(secret, salt "zonu-sync-v1", info "token" or "key/0"), 32 bytes each.
-  Book = SHA-256(token). Strings here are ASCII. Bearer = unpadded base64url of token.
+- HKDF-SHA256(secret, salt "zonu-sync-v1", info "auth" or "key/0"), 32 bytes each. Strings here are ASCII.
+  "auth" gives the seed of an Ed25519 key (RFC 8032). "key/0" gives K0. Book = SHA-256 of the raw public key.
+  Record key = HKDF-SHA256(K0, salt = the 16 bytes of the record ID, info "zonu-sync-record-v1"), 32 bytes.
 - HLC = U of UTC milliseconds × 65536 + counter. Receive takes max(last, remote).
   Clamp pre-1970 wall time to zero. Tick takes max(last + 1, now × 65536).
-  Compare stamps by HLC, then node. Change the installation node ID only on receiving
+  Node 0 means nobody: the value was only copied into the next occurrence of a repeating to-do. A stamp
+  with node 0 is below every other one. Otherwise compare stamps by HLC, then node. No client may use node 0 as its own. Change the installation node ID only on receiving
   its own ID with HLC above the highest it issued. Repairs can return older stamps.
   Maximum HLC is 0xbfffffffffffffff (13835058055282163711). Reject larger stamps in
   batches and states as damage. If a tick would exceed it, report a clock error without
@@ -99,7 +117,7 @@ always present, named locally. Other entity IDs are random except as described b
 | all | 1 alive bool, 2 parent reference?, 3 pos B |
 | 1 folder | 4 name S, 5 reserved |
 | 2 list | 4 name S |
-| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 reserved |
+| 3 to-do | 4 title S, 5 starred bool, 6 created I, 7 done_at I?, 8 due I?, 9 repeat B?, 10 remind I?, 11 reserved, 12 note S, 13 next reference?, 14 withdrawn by B?, 37 stopped bool, 40 previous reference? |
 | 4 step | 4 title S, 5 done bool |
 | 5 comment | 4 text S, 5 at I |
 | 6 file | 4 name S, 5 path S |
@@ -120,7 +138,7 @@ Additional registers, with the same per-field stamps and default omission as abo
 | 4 | 16 canceled bool |
 | 2, 3 | 15 when J, 16 canceled bool, 17 changed I?, 20 template reference? of the same kind |
 | 2, 3 | 23 has rule bool, 24 on J, 25 from J, 26 ends J, 27 sets J, 28 paused bool, 29 moved I? |
-| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I?, 36 pending bool |
+| 2, 3 | 31 trashed I?, 32 is template bool, 33 next template day I?, 36 pending bool, 41 repeat day I? |
 
 J is S containing the JSON encoding of one [saved field](../../docs/data-format.md), or the empty string
 for its default. Extensions are the comma-prefixed unknown members of that object in saved order, including
@@ -141,24 +159,46 @@ parent ID, 16-byte target, U occurrence and name as raw UTF-8 without length. Or
 
 A loose list (kind 2, field 21 true) has the ID that the same hash gives for parent kind 1, its folder's ID (sixteen zero
 bytes outside all folders), a zero target, occurrence 0 and the name `loose`. A device never draws a random ID for one, so
-two that were offline write the same list. If a list with another ID arrives as loose, its to-dos move to the derived one.
+two that were offline write the same list. To-dos in a loose list with another ID show in the derived one of the same folder
+as soon as that is there, also if the other one is deleted. Nobody writes their parent for it.
 
 Repeat payload = U every (Day 0, Week 1, Month 2, Year 3), U n (1..999), U anchor (0..31).
+Repeat day (41) is 32 times the due date it was written for, plus the day (0..31). If it is there and not null, it counts in place
+of that anchor: for that due date the day in it, and for any other the day of the month of the due date. Without a due date, the
+day in it. Write it with every new repeat and when only the day changes, repeat (9) only when every or n does, and neither for a
+new date. So a new date never takes an older repeat along. `repeatDays` in order.json has examples.
 Times are local minutes, due is days, both since 1970. Null maps to absent, folder 0 or next 0.
 Parent gives folder of list, list of to-do or to-do of child. Top level has null parent.
 Local IDs, next_id, version and the preferences present in 0.3.0 stay local. File contents stay local.
-Folder open, to-do reminded and made stay local. Never originate folder 5 or to-do 11 or 14.
+Folder open, to-do reminded, made and starter stay local. Never originate folder 5 or to-do 11.
 If received, preserve and pass through these registers like unknown ones. Never display them.
-While syncing, keep `made` empty so reopening a repeating to-do keeps the next occurrence
-and makes the reopened one a one-off on every device. Recompute reminded locally when a
-remote reminder changes, including reminders already past.
-For a repeating to-do use (previous ID + 1) modulo 2^128, big-endian. If a live to-do
-other than the linked next already uses it, draw a fresh unused random ID.
-Key local children by parent, kind and local number. For each copied child of the next
-occurrence add one to the previous child ID by the same rule, within its kind.
+A client without repeats passes to-do 14, 37, 40 and 41 through in the same way, as the JavaScript one does.
+Reopening a repeating to-do deletes an untouched next occurrence: write alive = false and
+withdrawn by = the reopened to-do, both with one stamp. The value is its 16-byte ID, then 16 bytes
+(HLC and node, both u64 big-endian) for each stamp of an edit in the occurrence, its children or
+tags that this client had shown. An edit is any register whose stamp has another node than 0 and
+isn't on that list. When completing again brings the occurrence back, write alive = true and withdrawn
+by = absent with one stamp. Other fields written with that stamp are no edits, and fields others edited
+stay as they are. A client making an occurrence for the first time writes no empty fields.
+Write what completing copies into an occurrence, its children and its tags with node 0, in a change of
+its own. The exceptions carry the client's node: alive and withdrawn by of the to-do, and any register
+that already has an edit known to the client and now gets another value. Leave a register with the same value alone.
+A repeating to-do shows without its repeat while stopped (37) is true. Write stopped = true when reopening
+a to-do whose next occurrence stays, and false only when the user gives it a repeat after it showed none.
+At the head, a withdrawn occurrence that was changed or completed elsewhere, or whose reopened to-do can't carry the series on,
+returns: write alive = true on it and stopped = true on the reopened one, both with that same
+stamp. Recompute reminded locally when a remote reminder changes, including reminders already past.
+For a repeating to-do the ID is the first 16 bytes of SHA-256 over the ASCII label `zonu-sync-v1/next`, the previous
+ID and U n, with n = 0. If the book shows a live to-do other than the linked next under it, try n = 1 to 15 in turn.
+After those draw a fresh unused random ID. Write previous (40) = the previous ID with it, as a copy.
+Key local children by parent, kind and local number. For each copied child of the next occurrence the ID is the first
+16 bytes of SHA-256 over the ASCII label `zonu-sync-v1/copy`, the kind as one byte, the ID of the next occurrence and
+that of the child it was copied from.
+Only what a person changed in the next occurrence before the client first compared it is an edit, field by field and
+child by child. Never give a copied register the client's node because another one was edited.
 Reuse a live child ID if its parent is the new occurrence. A live collision under a
-different parent needs a fresh unused ID. When copying a to-do to its derived ID, write all synced
-fields including defaults, nulls and alive except done_at (7), canceled (16), pending (36) and next (13). Leave those
+different parent needs a fresh unused ID. When an ID is reused, every synced
+field gets the value of the copy, including defaults, nulls and alive, except done_at (7), canceled (16), pending (36) and next (13). Leave those
 four registers alone even on first creation. Absent means empty. If later occurrences
 were completed and deleted, reuse can bring back a completed to-do and end the series.
 Write alive=0 for known children omitted from the new copy.
@@ -207,12 +247,13 @@ Array and sidebar order use sibling pos then ID. Positions are nonempty and neve
 
 ## Envelope
 
-Header = byte 1, U key id (only 0), random 12-byte nonce. Append AES-256-GCM ciphertext
-and 16-byte tag. AAD = raw ASCII "zonu-sync", byte 1, U key id, kind byte (1 change, 2 chunk),
-record ID. Cleartext = U 1, B body, zero bytes to the smallest envelope bucket that fits.
+Header = byte 1, key id as four bytes big-endian (only 0), random 12-byte nonce. Append AES-256-GCM
+ciphertext under the record key and the 16-byte tag. AAD = raw ASCII "zonu-sync", the first five header bytes,
+kind byte (1 change, 2 chunk), record ID, book. Cleartext = U schema (only 1), B body, zero bytes to the smallest
+envelope bucket that fits.
 Buckets are powers of two from 256 through 65536, then multiples of 65536 through 262144.
-Maximum body 262110 bytes. Check bucket and every pad byte. The v1 sending limit for one
-B or S payload is **262069 bytes**. A one-field batch needs 8 node + 1 count + 1 kind +
+Maximum body 262107 bytes. Check bucket and every pad byte. The v1 sending limit for one
+B or S payload is **262066 bytes**. A one-field batch needs 8 node + 1 count + 1 kind +
 16 ID + 10 HLC + 1 count + 1 key + 3 length = 41 bytes at maximum HLC. Use this fixed limit
 even with shorter stamps. Larger keys need their extra bytes too. Split batches as needed.
 Keep a larger value local, report entity and field, and sync the rest. Never truncate it.
@@ -220,13 +261,45 @@ Retain its edit stamp locally. Compare it by normal LWW on receive. Use only the
 synced register in snapshots and repairs. State can span chunks, so received snapshot
 values need no such limit.
 
+On opening:
+
+- Fewer than 16 bytes, version 0, or version 1 with a length that is no bucket, is damage. There never was a
+  version 0, and zeros are what a broken disk gives back.
+- With a version above 1 or another key id, try the v1 header in its place, for the key, nonce and AAD. If the tag fits, only the
+  header was damaged, so it is damage. Otherwise it is newer. Any length that is no bucket is newer without trying.
+- With version 1 and key id 0, a tag that doesn't fit is damage.
+- An authentic envelope with a well-formed schema other than 1 is newer. A malformed schema or padding is damage.
+
+A header isn't authentic until a key fits. So the server can make any record look newer and stop a device there. It can
+as well send nothing, and no edit gets lost. Never treat newer as damage to get past it.
+
 ## HTTP
 
-All requests carry Authorization: Bearer as above. Binary bodies, gapless U sequences per book starting at 1,
+Every request carries `Authorization: Zonu PUBLIC.TIME.DIGEST.SIGNATURE`. PUBLIC is the raw public key, DIGEST the
+SHA-256 of the body (of nothing without one) and SIGNATURE Ed25519, all in unpadded canonical base64url. TIME is
+Unix seconds as a minimal decimal. The signed statement is ASCII, with single LF between the lines and none at the end:
+
+    zonu-sync-v1 request
+    METHOD
+    /v1/path
+    TIME
+    DIGEST
+
+- Refuse with 401 before reading the body, unless the form is exact, the signature fits and TIME is at most 300 seconds
+  off. Compare the digest once the body is there, before anything is done with it (401 too). Only a validly signed request
+  counts towards the limits of its book.
+- If only TIME is wrong, the 401 carries `Zonu-Time: SECONDS`. The client corrects its idea of the time and
+  retries once. A clock before 1970 signs with 0, so that it gets this answer. It never sets the clock of the device or a stamp by it.
+- The path has no query. The server neither reads nor signs one, since a proxy may add its own. The host isn't
+  signed: use another Sync ID for another service. A copied request can be repeated within the window. Each
+  repeat asks for the same thing, and all of them are idempotent.
+- Signatures may be randomised, as CryptoKit's are. Verify the examples in api.json, don't compare them.
+
+Binary bodies, gapless U sequences per book starting at 1,
 cursor 0 before the first record. Paths use lower-case hex IDs and unsigned decimal numbers.
 Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes per request.
 
-- POST /v1/sync?since=C sends U count then change records. Reply = epoch ID, U head, U ack count,
+- POST /v1/sync sends U cursor C, U count then change records. Reply = epoch ID, U head, U ack count,
   U seq per input in order, U pull count, then (U seq, record) pairs in increasing order
   after C excluding pushed IDs, bool more, U floor, snapshot ID. **Always** include the
   16-byte ID. All zero means no snapshot and requires floor zero. Only a nonzero ID is
@@ -237,7 +310,14 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
   is above zero. Choose a random nonzero epoch at first write. After restoring storage,
   replace every live epoch and drop staging before serving requests.
   Persist epoch with cursor. On mismatch or cursor-ahead 409 keep local state and outbox,
-  rejoin at 0, read through head and repair. A 410 stops sync permanently.
+  rejoin at 0, read through head and repair. A 410 whose body is the 32 bytes of the book stops sync permanently.
+  Any other 410 is a passing fault.
+- Remember the last 8 epochs with the greatest head and floor of each, across rejoins and restarts. Save a
+  higher mark within two seconds and on quitting, and that a server went back before anything else is asked. Within
+  an epoch neither shrinks, and an epoch once left never returns. Otherwise tell the app once that the server went back,
+  keep that and carry on: merging and repair stay safe. Skip the zero epoch.
+- Count what begins again: epoch change, 409, 404 for a part, another snapshot. After 8 in one round stop with a
+  passing fault. Getting to the head doesn't reset the count while something is still to be sent.
 - Whenever the current ID is new to this device, including its own upload and even
   at or past the floor, fetch and
   inspect it before publishing. Merge, read the tail again from floor through head and
@@ -264,8 +344,8 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
   publication until recovered by replay or covered by a verified snapshot. An explicit
   skip of a damaged record allows publication. On an epoch change forget that choice
   and ask again if the record is still damaged.
-- GET /v1/events?since=C subscribes before reading head. Stream SSE `data: N\n\n` for
-  heads above C with comment heartbeats. Pull on connect, reconnect, notification and every
+- GET /v1/events subscribes before reading head. Stream SSE `data: N\n\n`, first for the head if there is one, then for
+  each later head, with comment heartbeats. The client drops heads it has already. Pull on connect, reconnect, notification and every
   15 minutes while connected. Reconnect after two heartbeat intervals without activity.
 - Publish only at head after inspecting the current snapshot and with no unresolved skips.
   PUT /v1/snapshots/ID/index sends one chunk record, starting at 0. Use a fresh nonzero ID.
@@ -284,7 +364,7 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
   pull from floor, repair and allow replacement. This cannot fill earlier skipped gaps.
   An unknown envelope version or key ID requires an upgrade. Never replace it.
 - DELETE /v1/book permanently retires the hash even if the book is absent. All later
-  requests get 410.
+  requests get 410 with the book as body.
   Use a new Sync ID for a new book. Successful writes other than sync return 204.
 
 ## Trial defaults and retries
@@ -304,4 +384,4 @@ Record = ID, kind byte, B envelope. No more than 256 records or 1048576 bytes pe
   Report another 507 to the caller. If a snapshot alone is too large, more room or a new book is needed.
   Deleting to-dos frees nothing.
   On 410 keep local data and report the status. Other 4xx errors
-  need correction before retry. Error bodies are empty.
+  need correction before retry. Error bodies are empty except for 410.

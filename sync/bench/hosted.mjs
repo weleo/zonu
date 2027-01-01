@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict'
 import { Client } from '../js/client.mjs'
 import { digest } from '../js/state.mjs'
+import { derive } from '../js/crypto.mjs'
+import { sign } from '../js/auth.mjs'
 import { random, id } from '../js/wire.mjs'
 import { listen } from '../server/main.mjs'
 import { backend } from '../server/testing/hosted.mjs'
@@ -32,6 +34,9 @@ async function trial(hosted) {
     const stream = b.events(stop.signal, ready.resolve)
     let next = stream.next()
     await ready.promise
+    // It begins with the head as it is.
+    await next
+    next = stream.next()
     await b.sync()
     const before = bytes(), start = count, commands = db.redis.billed, rest = db.redis.calls.length
     db.calls.length = 0
@@ -64,8 +69,8 @@ async function load() {
   const instances = Array.from({length:4}, () => db.instance())
   const start = performance.now()
   const streams = await Promise.all(Array.from({length:1000}, async (_,i) => {
-    const response = await instances[i%4](new Request('https://sync.invalid/v1/events?since=0', {
-      headers: { authorization: 'Bearer ' + random(32).toBase64({alphabet:'base64url', omitPadding:true}),
+    const response = await instances[i%4](new Request('https://sync.invalid/v1/events', {
+      headers: { authorization: await sign(await derive(random(16)), 'GET', '/v1/events'),
         'x-vercel-forwarded-for': '192.0.2.' + (1+Math.floor(i/10)) }
     }))
     assert.equal(response.status,200)

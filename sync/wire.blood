@@ -13,11 +13,27 @@ pub const INBOX: zonu.sync.Id = zonu.sync.Id { hi: 0, lo: 1 }
 pub const NONE: zonu.sync.Id = zonu.sync.Id { hi: 0, lo: 0 }
 
 /// When a field was written: hybrid logical clock first, then the node that wrote it.
-@derive(Copy, Eq, Ord, Show)
+/// What nobody wrote, but was only copied into the next one of a series, has the node `NOBODY`. It is earlier than
+/// anything a person wrote, whatever the clocks say. So a device that makes the same next one later changes no edit.
+@derive(Copy, Eq, Show)
 pub struct Stamp {
     pub hlc: u64 = 0
     pub node: u64 = 0
 }
+
+/// The node of no device: they draw theirs from 2^64.
+pub const NOBODY: u64 = 0
+
+impl std.Ord for zonu.sync.Stamp {
+    fn cmp(a: zonu.sync.Stamp, b: zonu.sync.Stamp) -> Ordering {
+        if a.is_copy() != b.is_copy() { return if a.is_copy() { .Less } else { .Greater } }
+        if a.hlc != b.hlc { a.hlc.cmp(b.hlc) } else { a.node.cmp(b.node) }
+    }
+    fn unordered(_: zonu.sync.Stamp) -> bool { false }
+}
+
+fn Stamp.is_copy(s: zonu.sync.Stamp) -> bool { s.node == NOBODY }
+fn Stamp.as_copy(s: zonu.sync.Stamp) -> zonu.sync.Stamp { zonu.sync.Stamp { hlc: s.hlc, node: NOBODY } }
 
 @derive(Eq, Show)
 pub enum Value {
@@ -404,9 +420,31 @@ pub fn Chunk.decode(data: [u8]) -> zonu.sync.Chunk fails { std.Malformed } {
     zonu.sync.Chunk { snapshot, index, count, covers, slice: move slice }
 }
 
-/// The id of what comes out of completing a repeating to-do: one more than that of the to-do. So two devices that
-/// complete the same one without knowing of each other make the same next one.
-pub fn Id.next(id: zonu.sync.Id) -> zonu.sync.Id {
-    if id.lo < std.u64.MAX { return zonu.sync.Id { hi: id.hi, lo: id.lo + 1 } }
-    zonu.sync.Id { hi: if id.hi < std.u64.MAX { id.hi + 1 } else { 0 }, lo: 0 }
+/// How many series can start from one to-do before the ids get random.
+const BRANCHES: u64 = 16
+
+/// The next one after `id` in the series number `n` that starts there. The first is number 0. If that went on without this
+/// to-do and somebody lets it repeat again, a new series starts, and every device has to give it the same ids.
+/// `id` came about in the same way, so all that led there is in it: no two series ever get to the same id.
+fn Id.branch(id: zonu.sync.Id, n: u64) -> zonu.sync.Id {
+    let b = std.bytes.Bytes.with_capacity(40)
+    b.push_str("zonu-sync-v1/next")
+    put_id(mut b, id)
+    put_u(mut b, n)
+    hashed(b)
+}
+
+/// A subtask, comment or file that was copied from `from` into the to-do `home`.
+fn Id.copied_to(from: zonu.sync.Id, kind: u8, home: zonu.sync.Id) -> zonu.sync.Id {
+    let b = std.bytes.Bytes.with_capacity(56)
+    b.push_str("zonu-sync-v1/copy")
+    b.push_byte(kind)
+    put_id(mut b, home)
+    put_id(mut b, from)
+    hashed(b)
+}
+
+priv fn hashed(data: [u8]) -> zonu.sync.Id {
+    let digest = std.crypto.sha256(data)
+    Id.from_bytes(digest[0..16]) ?? NONE
 }

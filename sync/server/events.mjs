@@ -19,12 +19,12 @@ export function localEvents() {
   }
 }
 
-export async function events(bus, name, ip, listener, since, readHead, signal, limits) {
+export async function events(bus, name, ip, listener, readHead, signal, limits) {
   const { heartbeat, duration, streams, waitUntil } = limits
   const started = performance.now()
   const cleanup = Promise.withResolvers()
   let lease, renewal, unsubscribe, timer, end, controller, stopped = false
-  let latest = since, sent = since, checking = false
+  let latest = 0n, sent = 0n, checking = false
   const due = head => head > sent && controller?.desiredSize > 0
   function write(head) {
     if (!due(head)) return
@@ -92,7 +92,6 @@ export async function events(bus, name, ip, listener, since, readHead, signal, l
       throw new Response(null, { status: 503 })
     }
     const { head } = await readHead()
-    if (since > head) throw new Response(null, { status: 409 })
     if (head > latest) latest = head
     const first = latest
     if (lease && !await lease.held()) throw new Response(null, { status: 503 })

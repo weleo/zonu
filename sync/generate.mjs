@@ -1,8 +1,10 @@
 // Run from the repository root. Keep Node imports out of js/.
 import assert from 'node:assert/strict'
+import { hkdfSync } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { Writer, read, raw, hex, utf8 } from './js/wire.mjs'
 import * as c from './js/crypto.mjs'
+import { sign, statement, verify, WINDOW } from './js/auth.mjs'
 import * as s from './js/state.mjs'
 import * as api from './js/api.mjs'
 
@@ -46,8 +48,10 @@ const invalid = [
   { input: '0'.repeat(25) + '3ZY', reason: 'check' }
 ]
 for (const { input, ...why } of invalid) assert.throws(() => c.parse(input), why)
+const { seed, content } = await c.material(raw(secret))
 const keys = await c.derive(raw(secret))
-save('id', { valid, invalid, derive: { secret, ...keys } })
+const { publicKey, book } = keys
+save('id', { valid, invalid, derive: { secret, seed, publicKey, book, key: content } })
 
 const good = []
 for (const [type, values] of Object.entries({
@@ -119,11 +123,11 @@ assert.equal(s.encodeBatch({node:A,ops:[maxOp]}).length,singleValue.bodyBytes)
 save('records', { batch, bytes, badBatches, badStates, badChunks, emptyBatch, emptySlice, reservedBatch, singleValue, entities: s.entities(state), state: encoded,
   digest: await s.digest(state), chunks })
 
-const key = await c.aes(keys.key)
 async function envelope(kind, id, nonce, body) {
-  const blob = await c.seal(key, kind, id, body, raw(nonce))
-  assert.deepEqual(await c.open(key, kind, id, blob), body)
-  return { kind, id, nonce, body, aad: c.aad(kind, id), padded: c.pad(body), blob }
+  const blob = await c.seal(keys, kind, id, body, raw(nonce))
+  assert.deepEqual(await c.open(keys, kind, id, blob), body)
+  const recordKey = new Uint8Array(hkdfSync('sha256', content, raw(id), 'zonu-sync-record-v1', 32))
+  return { kind, id, nonce, body, recordKey, aad: c.aad(book, kind, id), padded: c.pad(body), blob }
 }
 const change = await envelope(1, 'aa'.repeat(16), '000102030405060708090a0b',
   s.encodeBatch({ node: A, ops: [base] }))
@@ -134,17 +138,36 @@ for (let n = 0; n <= c.MAX_BODY; n++) {
   buckets.at(-1).last = n
 }
 assert.throws(() => c.bucket(c.MAX_BODY+1))
-const badPadding = ['0100'+'00'.repeat(223)+'01', '0100'+'00'.repeat(480),
-  '018000'+'00'.repeat(223), '01ff01'+'00'.repeat(223), '0200'+'00'.repeat(224)]
-for (const x of badPadding) assert.throws(() => c.unpad(raw(x)))
+const badPadding = ['0100'+'00'.repeat(220)+'01', '0100'+'00'.repeat(477),
+  '018000'+'00'.repeat(220), '01ff01'+'00'.repeat(220), '8200'+'00'.repeat(221)]
+for (const x of badPadding) assert.throws(() => c.unpad(raw(x)), RangeError)
+// A sealed envelope of ours with another header is damage. So is anything too short, or a size version 1 never has.
+const damaged = blob => ({ kind: 1, id: change.id, blob })
 const badEnvelopes = [
-  {kind:1,id:change.id,blob:change.blob.with(0,2)},
-  {kind:1,id:change.id,blob:change.blob.with(1,1)},
-  {kind:2,id:change.id,blob:change.blob},
-  {kind:1,id:todo,blob:change.blob}
+  damaged(change.blob.with(0, 2)), damaged(change.blob.with(4, 1)), damaged(change.blob.with(1, 128)),
+  damaged(raw('')), damaged(raw('02')), damaged(change.blob.slice(0, 255)),
+  // Zeros are no newer version, whatever their number.
+  damaged(change.blob.with(0, 0)), damaged(new Uint8Array(256)), damaged(new Uint8Array(100)),
+  damaged(Uint8Array.of(1, 0, 0, 0, 1, ...new Uint8Array(252))),
+  { kind: 2, id: change.id, blob: change.blob },
+  { kind: 1, id: todo, blob: change.blob },
+  // The same record from another book.
+  damaged(await c.seal({ ...keys, book: 'cd'.repeat(32) }, 1, change.id, change.body, raw(change.nonce)))
 ]
-for (const x of badEnvelopes) await assert.rejects(c.open(key,x.kind,x.id,x.blob))
-save('envelope', { badEnvelopes, key: keys.key, keyId: 0, change, chunk, buckets, badPadding })
+for (const x of badEnvelopes)
+  await assert.rejects(c.open(keys, x.kind, x.id, x.blob), err => !(err instanceof c.UpgradeRequiredError))
+// Never damage: another version, another key, and an authentic envelope with schema 2 inside.
+const recordKey = await crypto.subtle.importKey('raw', change.recordKey, 'AES-GCM', false, ['encrypt'])
+const nextSchema = new Uint8Array(await crypto.subtle.encrypt(
+  { name: 'AES-GCM', iv: raw(change.nonce), additionalData: change.aad }, recordKey, change.padded.with(0, 2)))
+const rest = new Uint8Array(251).fill(7)
+const newerEnvelopes = [
+  damaged(new Uint8Array(100).fill(2)), damaged(Uint8Array.of(2, 0, 0, 0, 0, ...rest)),
+  damaged(Uint8Array.of(1, 0, 0, 0, 1, ...rest)), damaged(Uint8Array.of(1, 0, 0, 1, 0, ...rest)),
+  damaged(new Writer().raw(change.blob.subarray(0, 17)).raw(nextSchema).finish())
+]
+for (const x of newerEnvelopes) await assert.rejects(c.open(keys, x.kind, x.id, x.blob), c.UpgradeRequiredError)
+save('envelope', { badEnvelopes, newerEnvelopes, change, chunk, buckets, badPadding })
 
 let last = 0n
 const clock = [{ now: -1 }, { now: 10 }, { now: 10 }, { now: 8 }, { remote: '1' }, { remote: '6553599' },
@@ -160,19 +183,37 @@ for (let n = 0; n < 10000; n++) {
   first = s.between(null,first)
   end = s.between(end,null)
 }
-const nextIds = [
+const taken = await s.branch(todo,0)
+const nextIds = []
+for (const x of [
   { previous:todo }, { previous:'11'.repeat(14)+'ffff' }, { previous:'ff'.repeat(16) },
-  { previous:todo, live:['22'.repeat(15)+'23'], random:'ab'.repeat(16) },
-  { previous:todo, live:['22'.repeat(15)+'23'], linked:'22'.repeat(15)+'23' }
-].map(x => ({...x, next:s.nextId(x.previous,x.linked,v=>x.live?.includes(v),()=>x.random)}))
-const copiedChildren = [4,6].map(kind => {
+  { previous:todo, live:[taken] },
+  { previous:todo, live:[taken], linked:taken },
+  { previous:todo, live:[taken, await s.branch(todo,1)] },
+  // The same steps in another order lead elsewhere.
+  { previous:taken, live:[await s.branch(taken,0)] }, { previous:await s.branch(todo,1) }
+]) nextIds.push({...x, next:await s.nextId(x.previous,x.linked,v=>x.live?.includes(v))})
+const copiedChildren = []
+for (const kind of [4,6]) for (const branch of [0,1]) {
   const previous = batch.ops.find(x=>x.kind === kind).id
-  return {kind, previous, parent:todo, next:s.nextId(previous), nextParent:s.nextId(todo)}
-})
+  const nextParent = await s.branch(todo,branch)
+  copiedChildren.push({kind, previous, parent:todo, branch, next:await s.childId(kind,previous,nextParent), nextParent})
+}
 const ceiling = {max:s.MAX_HLC, reject:s.MAX_HLC+1n, badNow:Number((s.MAX_HLC>>16n)+1n)}
 assert.throws(()=>s.tick(0n,ceiling.badNow))
 assert.throws(()=>s.receive(0n,ceiling.reject))
-save('order', { clock, ceiling, positions, openEnds:{inserts:10000,first,end}, nextIds, copiedChildren })
+// The day a repeat goes by: kept for the date it was written for, and otherwise that of the date.
+const repeatDays = []
+for (const [of, day] of [[20544,31],[20544,28],[-20544,30],[0,1],[20544,0]])
+  for (const due of [of, of+2, null]) {
+    const value = of*32 + day
+    repeatDays.push({value:String(value), due, day:s.repeatDay(value,due)})
+  }
+// The next one names the one before (40) ahead of that day (41).
+const complete41 = [born,nil(2),b(3,'80'),str(4,'Rent'),u(5,0),i(6,123),nil(7),i(8,20544),b(9,'02011f'),nil(10),str(12,''),nil(13),i(41,20544*32+31)]
+const successor = s.encodeBatch({node:A, ops:(await s.occurrence(new Map(),todo,complete41,[])).map(x=>({...x,hlc:'65536'}))})
+assert.deepEqual(s.decodeBatch(successor).ops[1].fields.slice(-2).map(f=>f.number),[40,41])
+save('order', { clock, ceiling, positions, openEnds:{inserts:10000,first,end}, nextIds, copiedChildren, repeatDays, successor })
 
 const edit = op(65539,[str(4,'Coffee')])
 const del = op(65538,[u(1,0)])
@@ -207,31 +248,39 @@ const steps = ['Kitchen','Bath'].map((label,n)=>op(2,[born,b(2,todo),b(3,n?'a0':
   str(4,label),u(5,0)],4,(n?'66':'55').repeat(16)))
 const original = [start,...steps.map(x=>({node:A,...x}))]
 const fresh = [...base.fields,u(5,0),i(6,123),nil(7),i(8,20000),b(9,'000101'),nil(10),str(12,''),nil(13)]
-function complete(history,node,time,copy) {
+async function complete(history,node,time,copy) {
   const state = new Map()
   for (const event of history) s.apply(state,{node:event.node,ops:[event]})
-  return [{node,...op(time,[i(7,123)])}, ...s.occurrence(state,todo,fresh,copy)
+  return [{node,...op(time,[i(7,123)])}, ...(await s.occurrence(state,todo,fresh,copy))
     .map(write=>({node,...write,hlc:String(time)}))]
 }
-const once = complete(original,A,70000,steps)
-await scenario('two devices complete offline',[...original,...once,...complete(original,B,70000,steps)])
+const once = await complete(original,A,70000,steps)
+await scenario('two devices complete offline',[...original,...once,...await complete(original,B,70000,steps)])
 const again = [...original,...once,{node:A,...op(70001,[nil(7),nil(13)])},
-  {node:A,...op(70001,[u(1,0)],3,s.nextId(todo))},{node:A,...op(70002,[u(1,0)],4,steps[1].id)}]
+  {node:A,...op(70001,[u(1,0)],3,await s.nextId(todo))},{node:A,...op(70002,[u(1,0)],4,steps[1].id)}]
 await scenario('complete, reopen, remove a step, complete again',
-  [...again,...complete(again,A,70003,steps.slice(0,1))])
-const second = s.nextId(todo)
-const third = s.nextId(second)
+  [...again,...await complete(again,A,70003,steps.slice(0,1))])
+const second = await s.nextId(todo)
+const third = await s.nextId(second)
 const later = [{node:B,...op(70002,[i(7,200),b(13,third)],3,second)},
   {node:B,...op(70002,fresh.filter(f => f.number !== 7 && f.number !== 13),3,third)}]
 await scenario('offline first creation preserves a peer’s later completion and link',
-  [...original,...complete(original,B,70000,steps),...later,...complete(original,A,70003,steps)])
+  [...original,...await complete(original,B,70000,steps),...later,...await complete(original,A,70003,steps)])
 const chain = [...again,...later]
 await scenario('reuse preserves a completion and the next link',
-  [...chain,...complete(chain,A,70003,steps.slice(0,1))])
+  [...chain,...await complete(chain,A,70003,steps.slice(0,1))])
+// A device that completes the same to-do later copies what the next one starts with, and no edit in it may go.
+const nobody = s.NOBODY
+const copy = {node:nobody,...op(70000,[str(4,'Milk'),i(8,20007),b(9,'010100'),str(12,'old')],3,second)}
+const edits = {node:B,...op(69000,[str(4,'Rye'),nil(9),str(12,'new')],3,second)}
+const later2 = {node:nobody,...op(90000,[str(4,'Milk'),i(8,20014),b(9,'010100'),str(12,'old')],3,second)}
+await scenario('what was only copied never beats an edit',[copy,edits,later2])
+await scenario('what was only copied never beats an edit, reverse',[later2,edits,copy])
 save('merge', cases)
 
 const rec = ({id, kind, blob}) => ({id, kind, blob})
-const requests = [[], [rec(change)]].map(records => ({records, bytes:api.push(records)}))
+const requests = [[0n, []], [300n, [rec(change)]]].map(([since, records]) =>
+  ({since, records, bytes:api.push(since, records)}))
 const replies = [
   {head:1n,acks:[1n],records:[],more:false,floor:0n},
   {head:2n,acks:[],records:[{seq:1n,...rec(change)}],more:true,floor:0n},
@@ -242,7 +291,7 @@ const replies = [
 ].map(x => ({epoch,...x})).map(reply => ({since:0n,reply,bytes:api.response(reply)}))
 const inspected = {epoch,head:129n,acks:[],records:[],more:false,floor:128n,snapshot:{id:snap,count:2}}
 replies.push({since:129n,reply:inspected,bytes:api.response(inspected)})
-for (const x of requests) assert.deepEqual(api.parsePush(x.bytes),x.records)
+for (const x of requests) assert.deepEqual(api.parsePush(x.bytes),{since:x.since,records:x.records})
 for (const x of replies) assert.deepEqual(api.parseResponse(x.bytes,x.since),x.reply)
 const upload = api.upload(chunk)
 const previous = 'bc'.repeat(16)
@@ -254,7 +303,7 @@ const errors = [
   {name:'stale commit',status:412,bytes:''},
   {name:'record id conflict',status:422,bytes:''},
   {name:'snapshot too large',status:413,bytes:''},
-  {name:'deleted',status:410,bytes:''}
+  {name:'deleted',status:410,bytes:book}
 ]
 const pages = [[262144,262144,262144,262144],[262144],[256,256]].map(lengths => {
   const records = lengths.map((n,i) => ({seq:BigInt(i+1),kind:1,id:String(i).repeat(32),blob:new Uint8Array(n)}))
@@ -284,5 +333,14 @@ reject('acks below floor',0n,{floor:1n,snapshot:{id:snap,count:2},acks:[2n]})
 reject('zero chunks',0n,{floor:1n,snapshot:{id:snap,count:0}})
 reject('no snapshot above floor zero',2n,{floor:1n})
 reject('pushed record returned',1n,{acks:[2n],records:[pair(2n)]})
-save('api', { requests, replies, badReplies, errors, pages, uploadAndDownload:{record:rec(chunk),bytes:upload},
+const signed = []
+for (const [method, path, body] of [['POST','/v1/sync',requests[1].bytes], ['GET','/v1/events',raw('')],
+  ['DELETE','/v1/book',raw('')]]) {
+  const time = 1767225600
+  const authorization = await sign(keys, method, path, body, time * 1000)
+  assert.deepEqual(await verify(authorization, method, path), {book, time, digest:c.base64(await c.sha256(body))})
+  signed.push({method, path, body, time, authorization,
+    statement:statement(method, path, time, c.base64(await c.sha256(body)))})
+}
+save('api', { signed, window:WINDOW, requests, replies, badReplies, errors, pages, uploadAndDownload:{record:rec(chunk),bytes:upload},
   commit:{covers:128n,count:2,epoch,previous,bytes:commit}, event: utf8('data: 130\n\n') })
