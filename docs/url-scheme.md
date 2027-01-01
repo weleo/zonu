@@ -95,6 +95,7 @@ to-do templates. The copy starts open. Inbox cannot be changed as a project.
 
 - `show` accepts the `id` of a to-do, project, area or tag, a built-in `id` or a `query` for a project, area or tag. A query uses Quick Search ranking and never opens a to-do.
   `filter` has the names of tags, separated by commas, and leaves only what has all of them. An unknown name is refused, and so is a filter on a to-do or a tag.
+  `filter-id` takes the IDs of the tags instead, or `0` for what has no tag. Copy Link uses this, so that no name leaves Zonu.
   The sidebar IDs are `inbox`, `today`, `upcoming`, `anytime`, `someday`, `logbook`, `trash` and `starred`.
   You can also open `tomorrow`, `deadlines`, `repeating`, `all-projects`, `later-projects` and `logged-projects` directly.
   Older links still work. `week` opens Upcoming, `all` opens Anytime and `completed` opens Logbook.
