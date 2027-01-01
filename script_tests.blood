@@ -175,6 +175,56 @@ test "a project moved to the Trash twice in a minute gets two deletion numbers" 
     }
 }
 
+test "script Quick Entry keeps notes and capture in the draft and reports missing targets in both languages" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("zonu-entry")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let home = zonu.store.Home.enter(.Stable, tmp.path())?
+        defer zonu.store.Home.leave(move home)
+        let r = ui.app.Runner.open_headless<zonu.host.Win, zonu.Msg>()
+        defer r.close()
+        let budget = zonu.link.Budget {}
+        for lang in [zonu.Lang.En, .De] {
+            let a = zonu.App { book: zonu.Book.new(), lang }
+            let quick = r#"{"verb":"quick","autofill":true,"fields":{"name":"Tea","notes":"A\rB","starred":"true"}}"#
+            assert run(mut r, mut a, home, mut budget, quick, true).error == 0
+            assert a.entry.open && a.entry.note == "A\nB" && a.entry.awaits && a.want_capture && a.want_bar
+            assert a.bar.text == "Tea" && a.bar.star && a.book.todos.is_empty()
+            assert run(mut r, mut a, home, mut budget, r#"{"verb":"quick"}"#, true).error == -10000 && a.entry.note == "A\nB"
+            let gone = r#"{"verb":"delete","path":[{"kind":"todo","form":"id","key":"2"}]}"#
+            let reply = run(mut r, mut a, home, mut budget, gone, true)
+            assert reply.error == -1728 && reply.text == lang.script_missing() && budget.times.is_empty()
+        }
+    }
+}
+
+test "one script deletion number and undo for the whole selection, then permanent erase ends history" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("zonu-script-group")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let home = zonu.store.Home.enter(.Stable, tmp.path())?
+        defer zonu.store.Home.leave(move home)
+        let a = zonu.App { book: zonu.Book.new(), deletions: zonu.Deletions.new(.Some(41)) }
+        for title in ["One", "Two", "Other"] { a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: title.clone() }) }
+        let before = a.book.clone()
+        let r = ui.app.Runner.open_headless<zonu.host.Win, zonu.Msg>()
+        defer r.close()
+        let budget = zonu.link.Budget {}
+        let drop = r#"{"verb":"delete","path":[{"kind":"todo","form":"whose","property":"name","op":"begins","key":"O"}]}"#
+        assert run(mut r, mut a, home, mut budget, drop, true).changed
+        let after = a.book.clone()
+        assert after.todos.len() == 1 && after.todos[0].title == "Two" && after.trash.todos.len() == 2
+        assert after.trash.todos.all({ x => x.deletion == .Some(41) }) && a.past.next(false) == .Some(.Script)
+        past(mut a, .Back)
+        assert a.book.same(before) && !a.can_undo()
+        past(mut a, .On)
+        assert a.book.same(after)
+        a.dirty = false
+        assert run(mut r, mut a, home, mut budget, r#"{"verb":"empty"}"#, true).changed
+        assert a.book.trash.todos.is_empty() && a.book.todos == after.todos && !a.can_undo() && !a.can_redo()
+    }
+}
+
 test "a draft of Quick Add that was put away holds up no script, keeps its words and goes to the Inbox when its project is gone" {
     provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
         let tmp = std.r#test.TempDir.with_prefix("zonu-script")?
@@ -199,5 +249,47 @@ test "a draft of Quick Add that was put away holds up no script, keeps its words
             zonu.app_tests.tell(mut a, .Bar { act: .Entry { act: .Save } })
             assert a.book.todos.len() == 1 && a.book.todos[0].title == "Read" && a.book.todos[0].list == zonu.INBOX
         }
+    }
+}
+
+test "clearing to-do properties removes only the chosen values and undo restores the whole group" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("zonu-clear")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let home = zonu.store.Home.enter(.Stable, tmp.path())?
+        defer zonu.store.Home.leave(move home)
+        let r = ui.app.Runner.open_headless<zonu.host.Win, zonu.Msg>()
+        defer r.close()
+        let budget = zonu.link.Budget {}
+        let a = zonu.App { book: zonu.Book.new() }
+        let area = a.book.add_folder("Home")
+        let project = a.book.add_list("Room")
+        a.book.place(project, zonu.Slot { folder: area, before: 0 })
+        let other = a.book.add_list("Office")
+        let h = a.book.fresh_id()
+        a.book.headings.push(zonu.Heading { id: h, list: project, title: "Today" })
+        let id = a.book.add(zonu.Todo { id: 0, list: project, heading: .Some(h), title: "A", note: "First", starred: true })
+        a.book.add(zonu.Todo { id: 0, list: project, title: "B", note: "Second" })
+        a.book.add(zonu.Todo { id: 0, list: other, title: "C" })
+        a.book.add(zonu.Todo { id: 0, list: zonu.INBOX, title: "D" })
+        let before = a.book.clone()
+        let clear = r#"{"verb":"set","path":[{"kind":"project","form":"name","key":"Room"},{"kind":"todo","form":"all"}],"property":"properties","fields":{"name":"","notes":"","area":""}}"#
+        assert run(mut r, mut a, home, mut budget, clear, true).changed
+        let after = a.book.clone()
+        let loose = after.loose_id(0) ?? 0
+        assert loose != 0 && after.todos.len() == 4 && after.lists[1] == before.lists[1]
+        for i in 0..4u64 {
+            let t = before.todos[i]
+            if t.list == project {
+                assert after.todos[i] == zonu.Todo { title: "", note: "", list: loose, heading: .None, changed: .Some(a.minute), ..t.clone() }
+            } else { assert after.todos[i] == t }
+        }
+        assert after.todo_ix(id).is_some() && zonu.store.parse(std.json.encode(after)) is .Some(b) && b.same(after)
+        let no_area = r#"{"verb":"set","path":[{"kind":"todo","form":"all"}],"property":"area","fields":{"area":""}}"#
+        assert run(mut r, mut a, home, mut budget, no_area, true).error == 0 && a.book == after
+        past(mut a, .Back)
+        assert a.book.same(before) && !a.can_undo()
+        past(mut a, .On)
+        assert a.book.same(after)
     }
 }

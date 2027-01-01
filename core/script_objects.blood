@@ -7,12 +7,16 @@ pub struct Selector {
     pub kind: str
     pub form: str
     pub key: str = ""
+    pub property: str = ""
+    pub op: str = ""
 }
 
 @derive(std.Json)
 pub struct Request {
     pub verb: str
     pub path: Vec<Selector> = []
+    pub paths: Vec<Vec<Selector>> = []
+    pub autofill: bool = false
     pub property: str = ""
     pub kind: str = ""
     pub at: Vec<Selector> = []
@@ -65,7 +69,7 @@ fn Object.name(o: Object, a: zonu.App) -> str {
     }
 }
 
-fn Object.read(o: Object, a: zonu.App, key: str) -> Option<Answer> {
+fn Object.read(o: Object, a: zonu.App, key: str, cache: ReadIndex = ReadIndex {}) -> Option<Answer> {
     if key.is_empty() { return .Some(o.ref()) }
     if key == "class" { return .Some(Answer { type: "class", text: o.kind.clone() }) }
     if key == "id" { return .Some(Answer { type: "text", text: o.ref().text }) }
@@ -84,7 +88,7 @@ fn Object.read(o: Object, a: zonu.App, key: str) -> Option<Answer> {
             if !o.trashed { keys.push("project") }
         }
         if !o.trashed && (o.kind == "area" || o.kind == "project" || o.kind == "todo") { keys.push("tagNames") }
-        for k in keys { answer.fields.insert(k.clone(), o.read(a, k)?) }
+        for k in keys { answer.fields.insert(k.clone(), o.read(a, k, cache)?) }
         return .Some(move answer)
     }
     if o.kind == "tag" && key == "parent" {
@@ -92,12 +96,12 @@ fn Object.read(o: Object, a: zonu.App, key: str) -> Option<Answer> {
         return .Some(Answer {})
     }
     if !o.trashed && (key == "tagNames" || key == "tags") && (o.kind == "area" || o.kind == "project" || o.kind == "todo") {
-        let tags = script_tags(b, o.kind, o.ix)
+        let tags = script_tags(b, o.kind, o.ix, cache.tags)
         if key == "tags" { return .Some(Answer { type: "list", items: [t.ref() for t in tags] }) }
         return .Some(Answer { type: "text", text: std.text.join([t.key.clone() for t in tags], ", ") })
     }
     if !o.trashed && key == "area" && (o.kind == "project" || o.kind == "todo") {
-        let ix = if o.kind == "project" { o.ix } else { b.list_ix(b.todos[o.ix].list)? }
+        let ix = if o.kind == "project" { o.ix } else { cache.list(b, b.todos[o.ix].list)? }
         let id = b.lists[ix].folder
         return .Some(if id == 0 { Answer {} } else { reference("area", id) })
     }
@@ -108,7 +112,7 @@ fn Object.read(o: Object, a: zonu.App, key: str) -> Option<Answer> {
     if o.kind != "todo" { return .None }
     let t = b.at_source(o.source ?? .Live { at: o.ix })
     if !o.trashed && key == "project" {
-        let l = b.lists[b.list_ix(t.list)?]
+        let l = b.lists[cache.list(b, t.list)?]
         return .Some(if l.id == zonu.INBOX || l.loose.is_some() { Answer {} } else { reference("project", l.id) })
     }
     if key == "starred" { return .Some(Answer { type: "bool", text: "${t.starred}" }) }
@@ -126,7 +130,7 @@ fn metadata(key: str, notes: str, when: Option<zonu.When>, due: Option<i64>, cre
         "notes" => .Some(Answer { type: "text", text: notes.clone() })
         "status" => .Some(Answer { type: "status", text: if done.is_none() { "open" } else if canceled.is_some() { "canceled" } else { "completed" } })
         "created" => .Some(date_answer(created))
-        "changed" => .Some(date_answer(changed))
+        "changed" => .Some(date_answer(if changed.is_some() { changed } else { created }))
         "finished" => .Some(date_answer(if canceled.is_none() { done } else { .None }))
         "canceled" => .Some(date_answer(if canceled.is_some() { done } else { .None }))
         "due" => .Some(date_answer(due, "day"))
@@ -163,9 +167,10 @@ fn deleted(b: zonu.Book, kind: str) -> Vec<Object> {
             }
         }
     } else if kind == "project" {
-        for i in 0..b.trash.lists.len() {
-            let l = b.trash.lists[i].it.list
-            if l.loose.is_none() { out.push(Object { kind: "project", id: l.id, ix: i, trashed: true }) }
+        for row in b.trashed() {
+            if row.is_list && b.trash.lists[row.ix].it.list.loose.is_none() {
+                out.push(Object { kind: "project", id: row.id, ix: row.ix, trashed: true })
+            }
         }
     }
     move out
@@ -206,7 +211,7 @@ fn objects(a: zonu.App, parent: Object, kind: str) -> Option<Vec<Object>> {
             if b.folder_ix(id) is .Some(ix) { out.push(Object { kind: "area", id, ix }) }
         }
     } else if kind == "project" && (root || parent.kind == "area" || parent.kind == "list") {
-        let included = Set.new<u64>()
+        let included = Map.new<u64, i64>()
         let page: Option<zonu.Place> = .None
         if parent.kind == "list" {
             let .Page { place } = show(b, parent.key, false)? else { return .None }
@@ -220,17 +225,34 @@ fn objects(a: zonu.App, parent: Object, kind: str) -> Option<Vec<Object>> {
                 return .Some(move out)
             }
             page = .Some(place)
-            let ids = zonu.set_of(ordered(a, parent)?)
-            for t in b.todos { if ids.contains(t.id) { included.insert(t.list) } }
+            // A project can appear by its own dates or through its children.
+            // In Upcoming take its first date. Other lists follow the sidebar.
+            let shelf = b.shelf()
+            let index = b.list_index()
+            for t in b.todos {
+                let .Some(i) = index.lookup(t.list) else { continue }
+                if !place.includes(t, b.lists[i], a.today, shelf.keeps(t)) { continue }
+                let day = if place is .Upcoming { t.coming_day(a.today)? } else { 0i64 }
+                let first = std.num.min(day, included.lookup(t.list) ?? day)
+                included.insert(t.list, first)
+            }
         }
+        let rows: Vec<u64> = []
         for i in 0..b.lists.len() {
             let l = b.lists[i]
             if l.id == zonu.INBOX || l.loose.is_some() { continue }
-            let own = page is .Some(place) && place.includes_project(l, a.today)
-            if root || parent.kind == "area" && l.folder == parent.id || included.contains(l.id) || own {
-                out.push(Object { kind: "project", id: l.id, ix: i })
+            if page is .Some(place) && place.includes_project(l, a.today) {
+                let day = if place is .Upcoming { zonu.coming(l.when, l.due, a.today)? } else { 0i64 }
+                let first = std.num.min(day, included.lookup(l.id) ?? day)
+                included.insert(l.id, first)
             }
+            if root || parent.kind == "area" && l.folder == parent.id || included.contains(l.id) { rows.push(i) }
         }
+        let order = b.in_order(move rows)
+        if page is .Some(.Upcoming) {
+            order.sort_by({ (x: u64, y: u64) -> Ordering => (included.lookup(b.lists[x].id) ?? 0).cmp(included.lookup(b.lists[y].id) ?? 0) })
+        }
+        for i in order { out.push(Object { kind: "project", id: b.lists[i].id, ix: i }) }
     } else if kind == "tag" && (root || parent.kind == "todo" || parent.kind == "project" || parent.kind == "area") {
         return .Some(script_tags(b, parent.kind, parent.ix))
     } else if kind == "todo" && parent.kind == "tag" {
@@ -256,16 +278,16 @@ fn objects(a: zonu.App, parent: Object, kind: str) -> Option<Vec<Object>> {
     .Some(move out)
 }
 
-fn one(a: zonu.App, parent: Object, s: Selector) -> Option<Object> {
+fn one(a: zonu.App, parent: Object, s: Selector, mut duplicate: bool) -> Option<Object> {
     if s.form == "parent" && s.kind == "tag" {
         let ref = parent.read(a, "parent")?
         if ref.type != "ref" { return .None }
-        return one(a, Object {}, Selector { kind: "tag", form: "id", key: ref.text.clone() })
+        return one(a, Object {}, Selector { kind: "tag", form: "id", key: ref.text.clone() }, mut duplicate)
     }
     if s.form == "parent" && (s.kind == "project" || s.kind == "area") {
         let ref = parent.read(a, s.kind)?
         if ref.type != "ref" { return .None }
-        return one(a, Object {}, Selector { kind: s.kind.clone(), form: "id", key: ref.text.clone() })
+        return one(a, Object {}, Selector { kind: s.kind.clone(), form: "id", key: ref.text.clone() }, mut duplicate)
     }
     // Returned object IDs are by far the most common write target.
     if s.form == "id" && parent.kind.is_empty() && (s.kind == "todo" || s.kind == "project" || s.kind == "area") {
@@ -280,43 +302,75 @@ fn one(a: zonu.App, parent: Object, s: Selector) -> Option<Object> {
         if s.kind == "project" && a.book.lists[ix].loose.is_some() { return .None }
         return .Some(Object { kind: s.kind.clone(), id, ix })
     }
-    let rows = objects(a, parent, s.kind)?
-    if rows.is_empty() { return .None }
-    if s.form == "first" { return .Some(rows[0].clone()) }
-    if s.form == "last" { return .Some(rows[rows.len() - 1].clone()) }
-    if s.form == "index" {
-        if s.key.starts_with("-") {
-            let n = number(s.key[1..])?
-            if n > rows.len() { return .None }
-            return .Some(rows[rows.len() - n].clone())
-        }
-        let i = number(s.key)?
-        if i > rows.len() { return .None }
-        return rows.get_cloned(i - 1)
+    // A #word may have gained a saved ID since this reference was returned.
+    // Only accept it while the word itself still exists and names a unique tag.
+    if s.kind == "tag" && s.form == "id" && s.key.starts_with("#") {
+        if tag_slot(a.book, s.key[1..]).is_none() { duplicate = true; return .None }
+        if !a.book.todos.any({ t => zonu.tags.has(t.title, s.key) }) { return .None }
+        return one(a, parent, Selector { kind: "tag", form: "name", key: s.key[1..].clone() }, mut duplicate)
     }
+    let rows = objects(a, parent, s.kind)?
+    if s.form == "first" || s.form == "last" || s.form == "index" { return at_position(rows, s) }
     if !text_ok(s.key, 4000, false) || s.key.trim().is_empty() { return .None }
     let key = if s.kind == "list" { list_alias(s.key) } else { s.key.clone() }
     let found: Option<Object> = .None
     for o in rows {
         if s.form == "id" {
-            if o.ref().text == key || o.kind == "tag" && o.id == 0 && std.text.eq_fold(o.ref().text, s.key) { return .Some(o.clone()) }
+            if o.ref().text == key { return .Some(o.clone()) }
         } else if s.form == "name" {
             if o.kind == "list" {
-                if !std.text.eq_fold(list_name(a.book, o.key, .En), key) && !std.text.eq_fold(list_name(a.book, o.key, .De), key) { continue }
+                if !zonu.ALL_LANGS.any({ l => std.text.eq_fold(list_name(a.book, o.key, l), key) }) { continue }
             } else if !std.text.eq_fold(o.name(a), key) { continue }
             // No ambiguous names, even for reads that will be used as write targets.
-            if found.is_some() { return .None }
+            if found.is_some() { duplicate = true; return .None }
             found = .Some(o.clone())
         }
     }
     move found
 }
 
-fn object(a: zonu.App, path: [Selector]) -> Option<Object> {
+fn at_position(rows: [Object], s: Selector) -> Option<Object> {
+    if rows.len == 0 { return .None }
+    match s.form {
+        "first" => .Some(rows[0].clone())
+        "last" => .Some(rows[rows.len - 1].clone())
+        "index" => {
+            let back = s.key.starts_with("-")
+            let n = number(if back { s.key[1..] } else { s.key })?
+            if n > rows.len { return .None }
+            .Some(rows[if back { rows.len - n } else { n - 1 }].clone())
+        }
+        _ => .None
+    }
+}
+
+fn lookup_path(a: zonu.App, path: [Selector], mut duplicate: bool) -> Option<Object> {
     if path.len > 6 { return .None }
     let parent = Object {}
-    for s in path { parent = one(a, parent, s)? }
+    let i: u64 = 0
+    while i < path.len {
+        // `first to do whose …` takes its place among what the test lets through.
+        if path[i].form == "whose" && i + 1 < path.len {
+            if path[i + 1].kind != path[i].kind { return .None }
+            parent = at_position(matching(a, parent, path[i])?, path[i + 1])?
+            i += 2
+            continue
+        }
+        parent = one(a, parent, path[i], mut duplicate)?
+        i += 1
+    }
     .Some(move parent)
+}
+
+fn object(a: zonu.App, path: [Selector]) -> Option<Object> {
+    let duplicate = false
+    lookup_path(a, path, mut duplicate)
+}
+
+pub fn ambiguous(a: zonu.App, path: [Selector]) -> bool {
+    let duplicate = false
+    let _ = lookup_path(a, path, mut duplicate)
+    duplicate
 }
 
 fn query(a: zonu.App, q: Request) -> Option<Answer> {
@@ -329,12 +383,11 @@ fn query(a: zonu.App, q: Request) -> Option<Answer> {
             _ => .None
         }
     }
-    if q.path[n - 1].form != "all" {
+    if q.path[n - 1].form != "all" && q.path[n - 1].form != "whose" {
         if q.verb == "count" { return .None }
         return object(a, q.path)?.read(a, q.property)
     }
-    let parent = object(a, q.path[0..n - 1])?
-    let rows = objects(a, parent, q.path[n - 1].kind)?
+    let rows = selected_objects(a, q.path)?
     if q.verb == "count" { return .Some(Answer { type: "number", text: "${rows.len()}" }) }
     if q.verb == "exists" {
         if rows.is_empty() { return .None }
@@ -342,8 +395,9 @@ fn query(a: zonu.App, q: Request) -> Option<Answer> {
     }
     let answer = Answer { type: "list" }
     let size = 0u64
+    let cache = read_index(a.book, q.property)
     for o in rows {
-        let value = o.read(a, q.property)?
+        let value = o.read(a, q.property, cache)?
         size += std.json.encode(value).len()
         if size > 8_388_608 { return .None }
         answer.items.push(move value)

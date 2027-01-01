@@ -1,0 +1,223 @@
+/// Headings as rows on the page of their project: where they stand, how they are picked together with to-dos, and where
+/// something lands that is dragged among them. Their numbers are unlike those of any to-do, so both share one selection.
+namespace zonu
+
+// ---- On the page ----
+
+/// The first section, for what is under no heading, and one for each heading that isn't archived.
+fn App.heading_sections(a: zonu.App, list: u64) -> Vec<zonu.Section> {
+    let out = [zonu.Section { title: "", ids: [] }]
+    for h in a.book.headings {
+        if h.list != list || h.archived.is_some() { continue }
+        out.push(zonu.Section { heading: .Some(h.id), title: if h.title.trim().is_empty() { a.lang.untitled() } else { h.title.clone() }, ids: [] })
+    }
+    out
+}
+
+/// Everything in the order of the page, headings as well.
+fn App.rows(a: zonu.App) -> Vec<u64> {
+    if a.book.headings.is_empty() || !a.query.is_empty() { return a.visible() }
+    let out: Vec<u64> = []
+    for s in a.sections() {
+        if s.heading is .Some(h) { out.push(h) }
+        out.append_copy(s.ids)
+    }
+    if a.show_done { out.append_copy(a.finished()) }
+    out
+}
+
+/// Shows the field for a new heading where that will stand, with the to-dos it is going to take under it.
+fn App.add_heading_draft(a: zonu.App, mut sections: Vec<zonu.Section>) {
+    let .Some(d) = a.heading_draft else { return }
+    if d.id != 0 || a.place != (.List { id: d.list }) || !a.query.is_empty() { return }
+    if sections.is_empty() { sections.push(zonu.Section { title: "", ids: [] }) }
+    let last: u64 = 0
+    for i in 0..sections.len() { if sections[i].heading.is_some() { last = i } }
+    let these = zonu.set_of(d.ids)
+    let at = if d.ids.is_empty() { sections.find_index({ s => s.heading == .Some(d.row) || s.ids.contains(d.row) }) } else { sections.find_index({ s => s.ids.any({ id => these.contains(id) }) }) }
+    let ids: Vec<u64> = []
+    for s in mut sections {
+        for id in s.ids { if these.contains(id) { ids.push(id) } }
+        s.ids.retain { id => !these.contains(id) }
+    }
+    zonu.put(mut sections, std.num.min(at ?? last, last) + 1, zonu.Section { heading: .Some(0), title: "", ids: move ids })
+}
+
+// ---- Picking ----
+
+/// Whether a heading is among what is picked. Then only what can be done to both kinds is offered.
+pub fn App.picks_heading(a: zonu.App) -> bool {
+    if a.picked.is_empty() || a.book.headings.is_empty() { return false }
+    let these = zonu.set_of(a.picked)
+    a.book.headings.any({ h => these.contains(h.id) })
+}
+
+/// What a command is about if that isn't only to-dos: the heading whose menu is open, or everything that is picked, from
+/// top to bottom. Empty if there is no heading among it.
+pub fn App.heading_targets(a: zonu.App) -> Vec<u64> {
+    if a.popup is .Todo { id, .. } && !a.is_picked(id) { return [] }
+    if a.popup is .Heading { id, .. } && !a.is_picked(id) { return [id] }
+    if !a.picks_heading() { return [] }
+    let these = zonu.set_of(a.picked)
+    [id for id in a.selectable() if these.contains(id)]
+}
+
+/// The only heading that a command is about, or 0.
+pub fn App.heading_target(a: zonu.App) -> u64 {
+    let ids = a.heading_targets()
+    if ids.len() == 1 { ids[0] } else { 0 }
+}
+
+/// Whether the page on screen can get a heading.
+pub fn App.takes_headings(a: zonu.App) -> bool { a.query.is_empty() && a.place is .List { id } && a.book.takes(.Project { id }) }
+
+/// The open to-dos that a new heading would take. Empty if anything else is picked as well.
+pub fn App.to_group(a: zonu.App) -> Vec<u64> {
+    if !a.takes_headings() { return [] }
+    let ids = a.targets_by_book()
+    let these = zonu.set_of(ids)
+    if a.book.todos.any({ t => t.is_done() && these.contains(t.id) }) { [] } else { ids }
+}
+
+/// The lowest picked row, which a new heading goes below, or 0.
+pub fn App.last_picked(a: zonu.App) -> u64 {
+    let these = zonu.set_of(a.picked)
+    let out: u64 = 0
+    for id in a.selectable() { if these.contains(id) { out = id } }
+    out
+}
+
+/// A new heading below what is picked or open, or at the end.
+pub fn App.add_heading(a: zonu.App) -> zonu.Msg { .Heading { act: .New { row: if a.picked.is_empty() { a.open } else { 0 }, ids: [] } } }
+
+/// Picks a heading alone and brings it into view with the keyboard.
+fn App.pick_heading(mut a: zonu.App, id: u64) {
+    a.picked = [id]
+    a.anchor = id
+    a.cursor = id
+    a.reveal_row = id
+}
+
+// ---- Dragging ----
+
+/// Whether the order of this page is one of headings and what is under them.
+fn has_headings(sections: [zonu.Section]) -> bool { sections.any({ s => s.heading.is_some() }) }
+
+/// What goes along on the page when `id` is dragged there. With a heading that is everything under it.
+fn App.dragged_rows(a: zonu.App, id: u64, sections: [zonu.Section]) -> Set<u64> {
+    for s in sections {
+        if s.heading != .Some(id) { continue }
+        let out = zonu.set_of(s.ids)
+        out.insert(id)
+        return out
+    }
+    if a.is_picked(id) { zonu.set_of(a.picked) } else { zonu.set_of([id]) }
+}
+
+/// Several picked rows with a heading among them can be dragged to another project, but not put in order.
+fn App.lands_here(a: zonu.App, id: u64) -> bool { a.can_reorder() && !(a.picked.len() > 1 && a.is_picked(id) && a.picks_heading()) }
+
+/// What letting go of `id` does after it has passed `moved` rows, or nothing if all stays as it was.
+fn App.heading_drop(a: zonu.App, sections: [zonu.Section], id: u64, moved: i64) -> Option<zonu.HeadingAct> {
+    if moved == 0 || !a.lands_here(id) { return .None }
+    let own = a.dragged_rows(id, sections)
+    // What was just finished still shows for a moment. It can't be dragged, and nothing is put in front of it.
+    let done = zonu.set_of([t.id for t in a.book.todos if t.is_done()])
+    if done.contains(id) { return .None }
+    // The rows that stay, each with whether it is a heading, and how many of them were above.
+    let rest: Vec<(u64, bool)> = []
+    let block: Vec<u64> = []
+    let from: Option<u64> = .None
+    let next: u64 = 0
+    let passed = false
+    for s in sections {
+        if s.fold.is_some() { continue }
+        if s.heading is .Some(h) {
+            if passed && next == 0 { next = h }
+            if h == id { from = .Some(rest.len()); passed = true }
+            if !own.contains(h) { rest.push((h, true)) }
+        }
+        for t in s.ids {
+            if t == id { from = .Some(rest.len()) }
+            if !own.contains(t) { rest.push((t, false)) } else if !done.contains(t) { block.push(t) }
+        }
+    }
+    let at = std.num.clamp(from?.to_i64() + moved, 0, rest.len().to_i64()).to_u64()
+    let above: Option<u64> = .None
+    for i in 0..at { if rest[i].1 { above = .Some(rest[i].0) } }
+    let on = at
+    while on < rest.len() && done.contains(rest[on].0) { on += 1 }
+    let on_todo = on < rest.len() && !rest[on].1
+    if passed {
+        if above.is_none() && on_todo { return .Some(.Over { id, row: rest[on].0 }) }
+        // Among the to-dos of another heading it goes behind all of them.
+        let before: u64 = 0
+        for i in at..rest.len() { if rest[i].1 { before = rest[i].0; break } }
+        return if before == next { .None } else { .Some(.Place { id, before }) }
+    }
+    let act: zonu.HeadingAct = .Under { ids: move block, heading: above, before: if on_todo { rest[on].0 } else { 0 } }
+    if landed(sections, act) == with_loose(sections) { .None } else { .Some(move act) }
+}
+
+/// A filter leaves out the first section if nothing of it is shown, but something can still be dropped there.
+priv fn with_loose(sections: [zonu.Section]) -> Vec<zonu.Section> {
+    let out = sections.to_vec()
+    if sections.len > 0 && sections[0].heading.is_some() { zonu.put(mut out, 0, zonu.Section { title: "", ids: [] }) }
+    out
+}
+
+/// The page as it would be after `act`.
+fn landed(sections: [zonu.Section], act: zonu.HeadingAct) -> Vec<zonu.Section> {
+    let out = with_loose(sections)
+    match act {
+        .Under { ids, heading, before } => {
+            let these = zonu.set_of(ids)
+            for s in mut out { if s.fold.is_none() { s.ids.retain { id => !these.contains(id) } } }
+            let .Some(n) = out.find_index({ s => s.heading == heading && s.fold.is_none() }) else { return out }
+            let at = out[n].ids.find_index({ id => id == before }) ?? out[n].ids.len()
+            let now = out[n].ids[0..at].to_vec()
+            now.append_copy(ids)
+            now.append_move(out[n].ids[at..].to_vec())
+            out[n].ids = move now
+        }
+        .Place { id, before } => {
+            let .Some(from) = out.find_index({ s => s.heading == .Some(id) }) else { return out }
+            let .Some(s) = zonu.pull(mut out, from) else { return out }
+            let last: u64 = 0
+            for i in 0..out.len() { if out[i].heading.is_some() { last = i } }
+            zonu.put(mut out, out.find_index({ x => before != 0 && x.heading == .Some(before) }) ?? last + 1, move s)
+        }
+        .Over { id, row } => {
+            let .Some(from) = out.find_index({ s => s.heading == .Some(id) }) else { return out }
+            let .Some(s) = zonu.pull(mut out, from) else { return out }
+            let at = out[0].ids.find_index({ x => x == row }) ?? out[0].ids.len()
+            s.ids.append_move(out[0].ids[at..].to_vec())
+            out[0].ids = out[0].ids[0..at].to_vec()
+            zonu.put(mut out, 1, move s)
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The page with what is being dragged where it would land, so that the rest makes room.
+fn App.with_drag(a: zonu.App, move sections: Vec<zonu.Section>) -> Vec<zonu.Section> {
+    let .Some(d) = a.drag else { return sections }
+    if d.moved == 0 || d.over != 0 || !has_headings(sections) { return sections }
+    let .Some(act) = a.heading_drop(sections, d.id, d.moved) else { return sections }
+    landed(sections, act)
+}
+
+/// Everything that goes along with `id` to another project, if there is a heading among it.
+fn App.carries_headings(a: zonu.App, id: u64) -> Vec<u64> {
+    if !a.is_picked(id) { return if a.book.heading_ix(id).is_some() { [id] } else { [] } }
+    if !a.picks_heading() { return [] }
+    let these = zonu.set_of(a.picked)
+    [x for x in a.selectable() if these.contains(x)]
+}
+
+/// Whether `id`, which is being dragged, can go to this place of the sidebar. A heading needs another open project.
+pub fn App.drag_goes_to(a: zonu.App, id: u64, to: u64) -> bool {
+    if a.carries_headings(id).is_empty() { return true }
+    a.book.takes(.Project { id: to }) && a.place != .List { id: to }
+}

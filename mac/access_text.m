@@ -8,7 +8,7 @@ static BOOL noteQuery(SEL sel) {
     return sel == @selector(accessibilityLineForIndex:) || sel == @selector(accessibilityRangeForLine:) ||
            sel == @selector(accessibilityRangeForPosition:) || sel == @selector(accessibilityRangeForIndex:) ||
            sel == @selector(accessibilityFrameForRange:) || sel == @selector(accessibilityInsertionPointLineNumber) ||
-           sel == @selector(accessibilityVisibleCharacterRange);
+           sel == @selector(accessibilityVisibleCharacterRange) || sel == @selector(accessibilityAttributedStringForRange:);
 }
 
 static void setNoteLines(ZonuElement *el, const AXStop *stops, size_t count, float height) {
@@ -43,6 +43,18 @@ static NSUInteger firstAtY(ZonuElement *el, CGFloat y) {
 }
 
 @implementation ZonuElement (Note)
+// So that reading a line says which words are a link.
+- (NSAttributedString *)accessibilityAttributedStringForRange:(NSRange)range {
+    NSString *part = [self accessibilityStringForRange:range];
+    if (!part) return nil;
+    NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:part];
+    for (ZonuElement *link in self.accessibilityChildren) {
+        NSRange r = NSIntersectionRange(link.selection, range);
+        if (link.kind != Link || !r.length) continue;
+        [text addAttribute:NSAccessibilityLinkTextAttribute value:link range:NSMakeRange(r.location - range.location, r.length)];
+    }
+    return text;
+}
 - (NSInteger)accessibilityLineForIndex:(NSInteger)index {
     NSUInteger i = stopAt(self, index);
     if (i == NSNotFound) return NSNotFound;
