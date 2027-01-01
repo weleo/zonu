@@ -50,13 +50,14 @@ pub fn Clock.insert(mut c: Clock, id: u64) {
     c.snap = true
 }
 
-fn Clock.finish(mut c: Clock, ids: [u64], on: bool, log: zonu.Log) {
+/// Those in `stay` keep their row until they are logged.
+fn Clock.finish(mut c: Clock, ids: [u64], on: bool, stay: Set<u64>) {
     for id in ids {
         let prior = c.rows.lookup(id)
         if !on && prior.is_none() { continue }
         let space = if prior is .Some(r) { r.space.at(r.age(c.now)) } else { 1.0 }
         let mark = if prior is .Some(r) { r.tick.at(r.age(c.now)) } else { 0.0 }
-        let away = on && log is .AtOnce
+        let away = on && !stay.contains(id)
         c.rows.insert(id, Row {
             space: Value { from: space, to: if away { 0.0 } else { 1.0 }, delay: if away { zonu.look.TICK_NS } else { 0 }, duration: zonu.look.LEAVE_NS }
             tick: Value { from: mark, to: if on { 1.0 } else { 0.0 }, duration: zonu.look.TICK_NS }
@@ -136,10 +137,22 @@ pub fn close(a: zonu.App, mut p: zonu.rows.Layout, sections: [zonu.Section], don
     let less: f32 = 0.0
     for r in mut p.rows {
         r.top -= less
-        if r.kind is .Heading | .Date | .Project { less += (zonu.look.HEADING_H + zonu.look.TIGHT) * (1.0 - most(a, sections[r.ix].ids)) }
+        let .Some(h) = lid(r.kind) else { continue }
+        // The next seven days have a heading, also with nothing under it.
+        if a.place is .Upcoming && a.query.is_empty() && r.ix < zonu.upcoming.DAYS.to_u64() { continue }
+        less += (h + zonu.look.TIGHT) * (1.0 - most(a, sections[r.ix].ids))
     }
     p.height -= less
     if done == 0 { first_done(a, mut p) }
+}
+
+/// How high a line is that comes and goes with the to-dos under it.
+fn lid(kind: zonu.rows.Kind) -> Option<f32> {
+    match kind {
+        .Heading | .Date | .Project => .Some(zonu.look.HEADING_H)
+        .Fold => .Some(zonu.look.ROW_H)
+        _ => .None
+    }
 }
 
 /// The room of the largest of them. One at rest has all of it.
@@ -173,9 +186,8 @@ fn first_done(a: zonu.App, mut p: zonu.rows.Layout) {
 fn share(a: zonu.App, p: zonu.rows.Layout, i: u64) -> f32 {
     let full = match p.rows[i].kind {
         .Todo => return a.motion.space(a.book.todos[p.rows[i].ix].id)
-        .Heading | .Date | .Project => zonu.look.HEADING_H
         .More => zonu.look.ROW_H
-        _ => return 1.0
+        _ => lid(p.rows[i].kind) ?? return 1.0
     }
     std.num.clamp((p.end(i) - p.rows[i].top) / (full + zonu.look.TIGHT), 0.0, 1.0)
 }
@@ -183,13 +195,14 @@ fn share(a: zonu.App, p: zonu.rows.Layout, i: u64) -> f32 {
 /// Draws a heading or the line of completed ones while it has only part of its room. The empty space above the words goes first.
 pub fn partly(a: zonu.App, mut v: ui.View<zonu.Msg>, p: zonu.rows.Layout, i: u64, sections: [zonu.Section], width: f32) -> bool {
     let r = p.rows[i]
-    if !(r.kind is .Heading | .Date | .Project | .More) { return false }
+    if !(r.kind is .Heading | .Date | .Project | .Fold | .More) { return false }
     let now = share(a, p, i)
     if now > 0.999 { return false }
-    let h = if r.kind is .More { zonu.look.ROW_H } else { zonu.look.HEADING_H }
+    let h = if r.kind is .More | .Fold { zonu.look.ROW_H } else { zonu.look.HEADING_H }
     let st = v.style(ui.Style { opacity: now, clip_children: true, transition: .Snap })
     v.col_at("part", i, ui.Box { h: zonu.look.fixed(h * now), justify: .End, style: st }) { mut v =>
         if r.kind is .More { v.row("more", ui.Box { h: zonu.look.fixed(h) }) { mut v => zonu.page.completed(a, mut v, r.ix) } }
+        else if sections[r.ix].fold is .Some(f) { zonu.folds.line(a, mut v, r.ix, f) }
         else { zonu.page.section_title(a, mut v, r, sections[r.ix], width) }
     }
     true
@@ -245,7 +258,7 @@ pub fn check(a: zonu.App, mut v: ui.View<zonu.Msg>, t: zonu.Todo, w: f32, h: f32
         v.describe_label(if sign is .Cross { a.lang.canceled() } else { a.lang.completed() })
         v.describe_switch(t.is_done())
     } else {
-        zonu.look.checkbox(mut v, a.lang, c, "check", t.is_done(), side, w, hit_h, .Done { id: t.id }, sign)
+        zonu.look.checkbox(mut v, a.lang, c, "check", t.is_done(), side, w, hit_h, .Done { id: t.id }, sign, if t.when is .Some(.Someday) { .Dashed } else { .Solid })
     }
 }
 
@@ -262,5 +275,12 @@ fn App.linger(mut a: zonu.App, ids: [u64], on: bool) {
         return
     }
     if on { for id in ids { a.lingering.push(id) } }
-    a.motion.finish(ids, on, a.book.prefs.log)
+    let stay = Set.new<u64>()
+    let shelf = a.book.shelf()
+    if on && !shelf.at_once {
+        for id in ids {
+            if a.book.todo_ix(id) is .Some(i) && (!a.query.is_empty() || a.still_shows(shelf, a.book.todos[i])) { stay.insert(id) }
+        }
+    }
+    a.motion.finish(ids, on, stay)
 }

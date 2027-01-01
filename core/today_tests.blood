@@ -1,0 +1,164 @@
+namespace zonu.today_tests
+
+const TODAY: i64 = 16779
+
+fn flat() -> (zonu.App, Vec<u64>) {
+    let b = zonu.Book.new()
+    b.prefs.group_today = false
+    b.prefs.add_on_top = false
+    let (work, home) = (b.add_list("Work"), b.add_list("Home"))
+    let ids = [b.add(zonu.Todo { id: 0, list: l, title: "x", when: .Some(.Day { day: TODAY }) }) for l in [home, work, home, work]]
+    (zonu.App { book: move b, place: .Today, today: TODAY, minute: TODAY * 1440 }, move ids)
+}
+
+test "Today as one list goes by its own order, new ones above or below" {
+    let (a, ids) = flat()
+    assert a.visible() == [ids[1], ids[3], ids[0], ids[2]] && a.sections().len() == 1 && a.can_reorder()
+    a.book.today = [999, ids[2], ids[2], ids[1]]
+    assert a.visible() == [ids[2], ids[1], ids[3], ids[0]]
+    a.book.prefs.add_on_top = true
+    assert a.visible() == [ids[3], ids[0], ids[2], ids[1]] && a.book.today.len() == 4
+    a.fold_act(.GroupToday)
+    assert a.sections().len() == 2 && !a.can_reorder()
+}
+
+test "what isn't on the page keeps its place behind what it stood behind" {
+    assert zonu.reordered([1, 2, 9, 3], [3, 2, 1, 4]) == [3, 2, 9, 1, 4]
+    assert zonu.reordered([8, 1, 7, 6, 1], [2, 1]) == [8, 2, 1, 7, 6]
+    assert zonu.reordered([], [2, 1]) == [2, 1]
+}
+
+test "a new to-do made beside another one in Today stands there" {
+    let (a, ids) = flat()
+    a.book.today = [ids[2], ids[0], ids[1], ids[3]]
+    a.insert(.Row { id: ids[0], below: true })
+    assert a.visible() == [ids[2], ids[0], a.open, ids[1], ids[3]]
+}
+
+test "a single nudge in flat Today has its own undo" {
+    let (a, ids) = flat()
+    let before = a.visible()
+    zonu.pick_tests.tell(mut a, .RowNudge { id: ids[1], down: true })
+    assert a.visible() != before && a.can_undo()
+    zonu.pick_tests.tell(mut a, .Past { act: .Back })
+    assert a.book.today.is_empty() && a.visible() == before && !a.can_undo()
+}
+
+test "an empty card between Today rows leaves no trace in the saved order" {
+    let (a, ids) = flat()
+    a.book.today = [ids[2], ids[1]]
+    a.go(.Today)
+    let before = a.book.clone()
+    let id = zonu.card_tests.insert(mut a, ids[2], true)
+    assert a.book == before
+    zonu.card_tests.act(mut a, .Commit)
+    assert a.book == before && a.open == 0
+    let kept = zonu.card_tests.insert(mut a, ids[2], true)
+    zonu.card_tests.write(mut a, "Keep")
+    assert !a.book.today.contains(id) && a.visible() == [ids[2], kept, ids[1], ids[3], ids[0]]
+}
+
+test "the order of Today holds for any numbers" {
+    let far = 9_000_000_000_000_000_000u64
+    assert zonu.in_order_of([3, 9, 1, 3], [1, 2, 3], false) == [3, 1, 2]
+    assert zonu.in_order_of([far, 9, 1, far], [1, 2, far], false) == [far, 1, 2]
+    assert zonu.in_order_of([far, 1], [1, 2, far], true) == [2, far, 1]
+}
+
+test "a to-do finds its list whatever the numbers, and one without a list stays off the page" {
+    for id in [7u64, 9_000_000_000_000_000_000] {
+        let b = zonu.Book { lists: [zonu.List { id: 1, name: "Inbox" }, zonu.List { id, name: "Trip" }] }
+        for list in [id, 5, id + 1, 1] { b.todos.push(zonu.Todo { id: b.todos.len() + 20, list, title: "x", starred: true }) }
+        let a = zonu.App { book: move b, place: .Starred }
+        assert a.visible() == [23, 20]
+    }
+}
+
+test "writing a new to-do between two of Today is one step with its place, and erasing it again is none" {
+    let (a, ids) = flat()
+    a.book.today = [ids[2], 999]
+    a.go(.Today)
+    let before = a.book.clone()
+    zonu.pick_tests.tell(mut a, .Star { id: ids[3] })
+    zonu.pick_tests.tell(mut a, .Past { act: .Back })
+    let id = zonu.card_tests.insert(mut a, ids[2], true)
+    zonu.pick_tests.tell(mut a, .Note { act: .Type { text: "a" } })
+    assert a.book.today != before.today
+    zonu.pick_tests.tell(mut a, .Note { act: .Undo })
+    assert a.book.today == before.today
+    zonu.card_tests.act(mut a, .Commit)
+    assert a.book.same(before) && a.past.next(false).is_none() && a.past.next(true) == .Some(.Star)
+    let kept = zonu.card_tests.insert(mut a, ids[2], true)
+    zonu.card_tests.write(mut a, "Keep")
+    zonu.card_tests.act(mut a, .Commit)
+    let rows = a.visible()
+    assert rows[0..2] == [ids[2], kept] && id != 0 && a.past.next(false) == .Some(.Add)
+    zonu.pick_tests.tell(mut a, .Past { act: .Back })
+    assert a.book.same(before) && !a.past.can_undo()
+    zonu.pick_tests.tell(mut a, .Past { act: .On })
+    assert a.visible() == rows
+}
+
+test "a new to-do in Today that goes with the last that was in it comes back to its place" {
+    let (a, ids) = flat()
+    a.go(.Today)
+    let id = zonu.card_tests.insert(mut a, ids[1], true)
+    zonu.pick_tests.tell(mut a, .Note { act: .Focus { on: true } })
+    zonu.pick_tests.tell(mut a, .Note { act: .Type { text: "a" } })
+    zonu.pick_tests.tell(mut a, .Note { act: .Focus { on: false } })
+    let before = a.book.clone()
+    zonu.pick_tests.tell(mut a, .Note { act: .Focus { on: true } })
+    zonu.pick_tests.tell(mut a, .Note { act: .All })
+    zonu.pick_tests.tell(mut a, .Note { act: .Erase { to: 0, one: false } })
+    zonu.pick_tests.tell(mut a, .Note { act: .Focus { on: false } })
+    zonu.pick_tests.tell(mut a, .Close)
+    assert a.book.todo_ix(id).is_none() && !a.book.today.contains(id) && a.past.next(false) == .Some(.Delete)
+    zonu.pick_tests.tell(mut a, .Past { act: .Back })
+    assert a.book.same(before) && a.past.can_undo()
+}
+
+test "giving up a new card keeps the order if Today was grouped before the first letter" {
+    let (a, ids) = flat()
+    a.go(.Today)
+    zonu.pick_tests.tell(mut a, .RowNudge { id: ids[1], down: true })
+    let before = a.book.clone()
+    let id = zonu.card_tests.insert(mut a, ids[1], true)
+    zonu.pick_tests.tell(mut a, .Fold { act: .GroupToday })
+    zonu.pick_tests.tell(mut a, .Note { act: .Type { text: "a" } })
+    zonu.pick_tests.tell(mut a, .Note { act: .Undo })
+    zonu.pick_tests.tell(mut a, .Close)
+    assert a.book.todo_ix(id).is_none() && a.book.same(before) && a.past.next(false) == .Some(.Order)
+}
+
+test "neither adding nor emptying a card takes back another change of order" {
+    for erase in [false, true] {
+        let (a, ids) = flat()
+        a.go(.Today)
+        let id = zonu.card_tests.insert(mut a, ids[1], true)
+        zonu.pick_tests.tell(mut a, .Note { act: .Type { text: "a" } })
+        if erase {
+            zonu.pick_tests.tell(mut a, .Note { act: .Focus { on: false } })
+            zonu.pick_tests.tell(mut a, .Note { act: .All })
+            zonu.pick_tests.tell(mut a, .Note { act: .Erase { to: 0, one: false } })
+        }
+        a.book.today.swap(2, 3)
+        let order = [x for x in a.book.today if x != id]
+        zonu.pick_tests.tell(mut a, .Close)
+        zonu.pick_tests.tell(mut a, .Past { act: .Back })
+        assert a.book.today == order && a.book.todo_ix(id).is_none() && !a.past.can_undo()
+    }
+}
+
+test "a to-do removed from Today by somebody else while typing stays gone" {
+    let (a, ids) = flat()
+    a.go(.Today)
+    a.book.today = ids.clone()
+    zonu.pick_tests.tell(mut a, .Open { id: ids[1] })
+    zonu.pick_tests.tell(mut a, .Note { act: .Type { text: "a" } })
+    a.book.todos.retain { t => t.id != ids[1] }
+    a.book.today.retain { x => x != ids[1] }
+    let after = a.book.clone()
+    zonu.pick_tests.tell(mut a, .Close)
+    zonu.pick_tests.tell(mut a, .Past { act: .Back })
+    assert a.book == after && !a.past.can_redo() && !a.past.can_undo()
+}
