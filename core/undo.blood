@@ -459,7 +459,13 @@ fn own_all<T: Item>(mut kept: Vec<T>, now: Vec<T>) {
 @derive(Copy, Eq, Show)
 pub struct Here { pub place: zonu.Place, pub open: u64 }
 
+/// A move can take the whole selection off the page. Keep both ends with the step.
+@derive(Eq, Show)
+pub struct Selection { pub picked: Vec<u64>, pub cursor: u64, pub anchor: u64 }
+pub struct Selections { pub before: Selection, pub after: Selection }
+
 struct Step {
+    rows: Option<Selections> = .None
     what: zonu.What
     here: Here
     changes: Vec<Change>
@@ -608,8 +614,8 @@ fn Run.is_all(r: Run, changes: Vec<Change>, was: Vec<zonu.PutOff>, now: zonu.Boo
 }
 
 /// What was taken back, or done again.
-@derive(Copy, Eq, Show)
-pub struct Trace { pub what: zonu.What, pub here: Here }
+@derive(Eq, Show)
+pub struct Trace { pub what: zonu.What, pub here: Here, pub rows: Option<Selection> = .None }
 
 /// Everything that can be taken back. It belongs to the book and not to a window, and is never saved.
 pub struct History {
@@ -743,27 +749,28 @@ fn Change.waits(c: Change, upto: i64) -> bool {
 
 /// Makes a step of what changed since the last one. True if there was anything. `off` has to be without those that are
 /// over (`App.trim_snoozes`), here and in `ready`: then whatever is different about it is somebody's doing, and a step.
-pub fn History.see(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>, what: zonu.What, here: Here) -> bool {
+pub fn History.see(mut h: History, b: zonu.Book, off: Vec<zonu.PutOff>, what: zonu.What, here: Here, move rows: Option<Selections> = .None) -> bool {
     if !h.is_on { return false }
     let changes = look(mut h.kept, b)
-    h.add(move changes, off, what, here)
+    h.add(move changes, off, what, here, move rows)
 }
 
-fn History.add(mut h: History, move changes: Vec<Change>, off: Vec<zonu.PutOff>, what: zonu.What, here: Here) -> bool {
+fn History.add(mut h: History, move changes: Vec<Change>, off: Vec<zonu.PutOff>, what: zonu.What, here: Here, move rows: Option<Selections> = .None) -> bool {
     let was: Option<Vec<zonu.PutOff>> = if h.off == off { .None } else { .Some(std.mem.replace(mut h.off, off.clone())) }
     if changes.is_empty() && was is .None { return false }
     if !h.on.is_empty() { h.cut = true }
     h.on = []
-    h.push(false, what, here, move changes, move was)
+    h.push(false, what, here, move changes, move was, move rows)
     true
 }
 
 /// Adds the newest step, to those that were taken back or to the others.
-fn History.push(mut h: History, taken: bool, what: zonu.What, here: Here, move changes: Vec<Change>, move off: Option<Vec<zonu.PutOff>>) {
+fn History.push(mut h: History, taken: bool, what: zonu.What, here: Here, move changes: Vec<Change>, move off: Option<Vec<zonu.PutOff>>, move rows: Option<Selections>) {
     let weight = std.mem.size_of<Step>()
     for c in changes { weight += c.weight() }
     if off is .Some(o) { weight += block(o.len() * std.mem.size_of<zonu.PutOff>()) }
-    let s = Step { what, here, changes: move changes, off: move off, weight }
+    if rows is .Some(r) { weight += block(r.before.picked.len() * std.mem.size_of<u64>()) + block(r.after.picked.len() * std.mem.size_of<u64>()) }
+    let s = Step { what, here, rows: move rows, changes: move changes, off: move off, weight }
     if taken { h.on.push(move s) } else { h.back.push(move s) }
     h.fit(taken)
 }
@@ -896,7 +903,7 @@ pub fn History.walk(mut h: History, on: bool, mut b: zonu.Book, mut off: Vec<zon
     }
     let last = if on { (try h.on.pop()).ok() } else { (try h.back.pop()).ok() }
     let .Some(s) = move last else { return .None }
-    let Step { what, here, changes, off: put_off, .. } = move s
+    let Step { what, here, changes, off: put_off, rows, .. } = move s
     // An import brings its own Trash, with the numbers from the file.
     let redo_trash = on && what != .Import && changes.any({ c => c is .TrashedTodos { .. } | .TrashedLists { .. } })
     if !apply(mut b, move changes) {
@@ -921,6 +928,7 @@ pub fn History.walk(mut h: History, on: bool, mut b: zonu.Book, mut off: Vec<zon
     }
     if redo_trash { b.deleted_again(h.kept, mut deletions) }
     let back = look(mut h.kept, b)
-    h.push(!on, what, here, move back, move was)
-    .Some(Trace { what, here })
+    let pick: Option<Selection> = if rows is .Some(r) { .Some(if on { r.after.clone() } else { r.before.clone() }) } else { .None }
+    h.push(!on, what, here, move back, move was, move rows)
+    .Some(Trace { what, here, rows: move pick })
 }
