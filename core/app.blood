@@ -32,8 +32,6 @@ pub enum Popup {
     File { id: u64, x: f32, y: f32 }
     Sort { x: f32, y: f32 }
     More { x: f32, y: f32 }
-    /// The lists the picked to-dos can go to, over the toolbar.
-    MoveTo { x: f32, y: f32 }
     /// The menu under the name of the app in the title bar.
     AppMenu { x: f32, y: f32 }
     /// The calendar for the new to-do.
@@ -54,9 +52,7 @@ pub enum Popup {
     Trashed { id: u64 }
     /// Whether to empty the Trash, or with `App.erasing` what of it.
     EmptyTrash
-    EditList
     Step { id: u64, x: f32, y: f32 }
-    EditFolder { id: u64 }
     /// The tag picker. See core/tagging.blood.
     Tags
     /// All tags to filter by, where the bar has no room for them.
@@ -67,21 +63,15 @@ pub enum Popup {
     Note { x: f32, y: f32 }
     /// Quick Search and Go To. See core/travel.blood.
     Travel
+    /// The sheet with `App.question`, and the list of `App.mover`.
+    Ask
+    Mover
+    /// When a to-do or a project was made and finished. See core/info.blood.
+    Info { id: u64 }
 }
 
 @derive(Copy, Eq)
 pub enum Panel { None, Due, Remind }
-
-/// The list being made (`id` 0) or changed in the dialog. Its name is in `App.naming`.
-@derive(Eq)
-pub struct ListDraft {
-    /// The last focused control, so scrolling with the pointer keeps its place.
-    pub focus: ui.Id = ui.NO_KEY
-    pub id: u64 = 0
-    pub folder: u64 = 0
-    /// Typed when the list should go into a folder that doesn't exist yet.
-    pub new_folder: str = ""
-}
 
 @derive(Copy, Eq)
 pub struct Drag {
@@ -213,8 +203,7 @@ pub struct App {
     pub filter: zonu.tags.Filter = zonu.tags.Filter {}
     /// The Tags window.
     pub board: zonu.tags.Board = zonu.tags.Board {}
-    pub list_draft: zonu.ListDraft = zonu.ListDraft {}
-    /// The name being typed in the dialog of a list or a folder.
+    /// The name of a project or an area that is being typed. See `name_at`.
     pub naming: ui.TextField = ui.TextField {}
     /// The name that was put there.
     pub naming_was: str = ""
@@ -248,6 +237,10 @@ pub struct App {
     /// What is asked about projects and areas, and the list of places to move something to. See core/project_act.blood.
     pub question: Option<zonu.Question> = .None
     pub mover: Option<zonu.Mover> = .None
+    /// Project notifications waiting to ask about open to-dos, in the order they were answered.
+    pub finish_later: Vec<zonu.Rung> = []
+    /// The line or title that is a field right now. See core/naming.blood.
+    pub name_at: Option<zonu.NameAt> = .None
     pub note_focus: bool = false
     /// The add bar is being typed in.
     pub add_focus: bool = false
@@ -258,6 +251,8 @@ pub struct App {
     pub finder: ui.TextField = ui.TextField {}
     /// What had the keyboard when it opened.
     pub finder_from: ui.Id = ui.NO_KEY
+    /// What had the keyboard among the scenes when they were last drawn.
+    pub scene_focus: ui.Id = ui.NO_KEY
     /// What is known about the files in the side panel. See core/files.blood.
     pub files_seen: Vec<zonu.FileSeen> = []
     pub previews: Vec<zonu.Preview> = []
@@ -487,18 +482,12 @@ pub enum Msg {
     Visit { spot: zonu.Spot }
 
     NewList
-    EditList { id: u64 }
-    /// Typing in the name field of the list's or the folder's dialog.
+    /// Typing in the name of a project or an area.
     Naming { typed: zonu.Typed }
-    ListFolder { id: u64 }
-    ListNewFolder { text: str }
-    ListSave
     ListDelete { id: u64 }
     DuplicateList { id: u64 }
     ListNudge { id: u64, down: bool }
     /// Opens the dialog that renames a folder.
-    EditFolder { id: u64 }
-    FolderSave { id: u64 }
     FolderOpen { id: u64 }
     FolderDelete { id: u64 }
     /// Something has been held over a closed folder for a while.
@@ -646,11 +635,17 @@ fn App.show(mut a: zonu.App, id: u64) {
 
 /// Navigating away would discard work in progress.
 pub fn App.has_draft(a: zonu.App) -> bool {
-    a.card.fresh is .Some(f) && !f.kept || !a.draft.is_empty() || !a.draft_tags.is_empty() || a.plan.is_some() || a.draft_dates.when.is_some() || !a.comment_draft.is_empty() || !a.step_draft.is_empty() ||
+    a.card.fresh is .Some(f) && !f.kept || a.has_unsent_work()
+}
+
+/// An untouched new card can go away with its project.
+fn App.has_unsent_work(a: zonu.App) -> bool {
+    !a.draft.is_empty() || !a.draft_tags.is_empty() || a.plan.is_some() || a.draft_dates.when.is_some() || !a.comment_draft.is_empty() || !a.step_draft.is_empty() ||
         !a.title.marked.is_empty() || !a.note.mark.is_empty() || a.half.is_some() || a.blank.is_some()
 }
 
 pub fn App.go(mut a: zonu.App, to: zonu.Place, move query: str = "") {
+    a.end_naming()
     if a.place != to || !a.query.is_empty() || !a.filter.is_off() { zonu.travel.leave(mut a) }
     // Links and scripts also come here without a message. Even the same list loses lingering rows.
     a.page = .None
@@ -716,32 +711,15 @@ priv fn App.editing(mut a: zonu.App) -> Option<u64> {
     .Some(i)
 }
 
-priv fn App.save_list(mut a: zonu.App) {
-    a.take_half()
-    let name = a.new_name()
-    if name.is_empty() { return }
-    let fresh = a.list_draft.new_folder.trim().clone()
-    let same = a.book.folder_named(fresh)
-    let folder = if fresh.is_empty() { a.list_draft.folder } else if same != 0 { same } else { a.book.add_folder(fresh) }
-    let id = a.list_draft.id
-    if id == 0 {
-        let made = a.book.add_list(name)
-        if folder != 0 { a.book.place(made, zonu.Slot { folder }) }
-        a.go(.List { id: made })
-        a.hear(.Added)
-    } else if a.book.list_ix(id) is .Some(i) {
-        a.book.lists[i].name = move name
-        if a.book.lists[i].folder != folder { a.book.place(id, zonu.Slot { folder }) }
-    }
-    a.popup = .None
-    a.dirty = true
-}
-
 pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
     let settled = msg is .Settle { .. } | .SettleAll { .. }
     if msg is .Past { .. } { a.paste_session += 1 }
     // The day that began meanwhile is the clock's doing, and no part of what comes now.
     if a.arrived != .Some(a.today) { a.arrivals(); a.saw_today(); a.entry_midnight() }
+    if !a.in_turn && a.ends_name(msg) {
+        if a.popup is .Tags { a.popup = .None }
+        a.update(.Project { act: .Name { go: false } }, mut cmds)
+    }
     if !a.in_turn && a.is_deleting(msg) { a.write_last(mut cmds) }
     // The history looks at the book without an empty new to-do, which is only in there while a message is handled.
     let turn = a.begin_turn(msg)
@@ -767,6 +745,7 @@ pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Ms
         a.keep_found(changed)
         if !(a.popup is .Travel) { a.travel.words = .None; a.travel.found = zonu.search.Kept {} }
     }
+    if !a.in_turn { a.finish_waiting(mut cmds) }
 }
 
 priv fn App.respond(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
@@ -780,7 +759,9 @@ priv fn App.respond(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.
     let before: zonu.Popup = if !(a.popup is .None) && zonu.dismisses_sheet(msg) { a.popup } else { .None }
     let cancelled = msg is .Escape | .Popup { to: .None }
     a.watch_inbox()
+    let asked = (a.popup, a.question.clone())
     a.handle(move msg, mut cmds)
+    a.follow_asks(asked.0, asked.1, mut cmds)
     a.saw_today()
     if a.dirty { a.note_departed() }
     if a.popup is .None && !(before is .None) { a.after_sheet(before, cancelled, mut cmds) }
@@ -863,6 +844,8 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
                 a.popup = .None
             } else if a.open != 0 {
                 zonu.card_view.escape(mut a, mut cmds)
+            } else if a.note.large {
+                if !a.drop_project_word() { a.write_note(.Large { on: false }, mut cmds) }
             } else if !a.picked.is_empty() {
                 a.picked = []
                 cmds.focus(ui.Id.none())
@@ -1192,27 +1175,8 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         }
         .Visit { spot } => a.visits.push(spot)
 
-        .NewList => {
-            a.list_draft = zonu.ListDraft {}
-            a.start_naming("")
-            a.popup = .EditList
-            cmds.focus(zonu.list_name_field())
-        }
-        .EditList { id } => {
-            let .Some(i) = a.book.list_ix(id) else { return }
-            if id == zonu.INBOX || a.book.lists[i].loose.is_some() { return }
-            a.list_draft = zonu.ListDraft { id, folder: a.book.lists[i].folder }
-            a.start_naming(a.book.lists[i].name.clone())
-            a.popup = .EditList
-            cmds.focus(zonu.list_name_field())
-        }
+        .NewList => a.project(.New { area: false }, mut cmds)
         .Naming { typed } => { let _ = a.naming.apply_change(typed.change) }
-        .ListFolder { id } => {
-            a.list_draft.folder = id
-            a.list_draft.new_folder = ""
-        }
-        .ListNewFolder { text } => a.list_draft.new_folder = move text
-        .ListSave => a.save_list()
         .ListDelete { id } => {
             a.popup = .None
             a.report(a.trash_project(id), mut cmds)
@@ -1220,19 +1184,19 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .DuplicateList { id } => zonu.share.duplicate(mut a, id, mut cmds)
         .ListNudge { id, down } => {
             a.popup = .None
-            if a.book.nudge_list(id, down) {
+            if a.nudge(id, down) {
                 a.hear(.Placed)
                 a.dirty = true
             }
         }
-        .EditFolder { id } => a.edit_folder(id, mut cmds)
-        .FolderSave { id } => a.save_folder(id)
         .FolderOpen { id } => {
             if a.book.folder_ix(id) is .Some(i) { a.book.folders[i].open = !a.book.folders[i].open }
             a.dirty = true
         }
         .FolderDelete { id } => {
             a.popup = .None
+            if a.place == (.Area { id }) && a.has_unsent_work() { return a.say(a.lang.finish_draft(), .None, mut cmds) }
+            if (try a.book.before_area_delete(id)) is .Err(.Extra { title }) { return a.say(a.lang.snag(.Extra { title: title.clone() }), .None, mut cmds) }
             let gone = a.book.remove_folder(id, a.lang)
             if move gone is .Some(label) {
                 a.dirty = true
@@ -1242,7 +1206,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             }
         }
         .FolderPeek { seq } => a.peek_in(seq, mut cmds)
-        .Project { act } => a.report(a.project_act(move act), mut cmds)
+        .Project { act } => a.project(move act, mut cmds)
 
         .Carry { to } => a.carry_to(to, mut cmds)
         .CarryFrom { origin } => {

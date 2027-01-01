@@ -1,0 +1,192 @@
+/// Undo with what chunk 09 adds on its pages: names typed in place, the note of a project, and what its header and rows do.
+namespace zonu.undo_naming_tests
+
+const NOW: i64 = zonu.random.NOW
+const DAY: i64 = zonu.random.TODAY
+
+fn tell(mut a: zonu.App, move m: zonu.Msg) { zonu.app_tests.tell(mut a, move m) }
+fn does(mut a: zonu.App, move act: zonu.ProjectAct) { tell(mut a, .Project { act: move act }) }
+fn back(mut a: zonu.App) { tell(mut a, .Past { act: .Back }) }
+
+/// The areas Home and Work with a project in each, and the project Trip in none.
+@derive(Copy)
+struct Ids { home: u64, work: u64, attic: u64, trip: u64 }
+
+fn start() -> (zonu.App, Ids) {
+    let b = zonu.Book.new()
+    let (home, work) = (b.add_folder("Home"), b.add_folder("Work"))
+    let (attic, desk, trip) = (b.add_list("Attic"), b.add_list("Desk"), b.add_list("Trip"))
+    b.place(attic, zonu.Slot { folder: home })
+    b.place(desk, zonu.Slot { folder: work })
+    b.add(zonu.Todo { id: 0, list: attic, title: "Sweep", created: NOW })
+    b.settle()
+    (zonu.random.app(b), Ids { home, work, attic, trip })
+}
+
+/// The latest step was `what`. Taken back the book is `before`, and brought back it is what it was.
+fn is_step(mut a: zonu.App, before: zonu.Book, what: zonu.What, steps: u64 = 1) {
+    let after = a.book.clone()
+    if a.past.next(false) != .Some(what) || a.past.len() != steps { dbg("$what: ${a.past.next(false)}, ${a.past.len()}"); assert false }
+    back(mut a)
+    assert a.book.same(before) && a.past.next(true) == .Some(what)
+    tell(mut a, .Past { act: .On })
+    assert a.book.same(after)
+}
+
+test "a new project or area is one step with its name and its place, and so is another name" {
+    for go in [true, false] {
+        let (a, i) = start()
+        let before = a.book.clone()
+        does(mut a, .New { area: false, inside: i.home })
+        assert !a.can_undo() && a.book.same(before)
+        a.naming.set("Cellar")
+        does(mut a, .Name { go })
+        assert a.book.lists.any({ l => l.name == "Cellar" && l.folder == i.home })
+        is_step(mut a, before, .NewList)
+        let (a, i) = start()
+        does(mut a, .New { area: true })
+        a.naming.set("Garden")
+        does(mut a, .Name { go })
+        is_step(mut a, before, .NewArea)
+        for (id, what) in [(i.trip, zonu.What.EditList), (i.home, .EditFolder)] {
+            let (a, _) = start()
+            does(mut a, .Rename { id, page: go })
+            a.naming.set("Other")
+            does(mut a, .Name { go })
+            is_step(mut a, before, what)
+        }
+    }
+}
+
+test "a name that was given up or didn't change is no step, and while it is typed nothing is taken back" {
+    let (a, i) = start()
+    does(mut a, .Finish { ids: [i.trip], cancel: false })
+    let before = a.book.clone()
+    does(mut a, .Rename { id: i.home, page: false })
+    back(mut a)
+    assert a.book.same(before) && !a.can_undo()
+    a.naming.set("House")
+    does(mut a, .NameDrop)
+    does(mut a, .Rename { id: i.home, page: false })
+    does(mut a, .Name { go: true })
+    does(mut a, .New { area: false })
+    does(mut a, .Name { go: false })
+    assert a.book.same(before) && a.past.len() == 1 && a.past.next(false) == .Some(.FinishProject)
+}
+
+test "a name is a step of its own before whatever ends it" {
+    let (a, i) = start()
+    let before = a.book.clone()
+    does(mut a, .Rename { id: i.trip, page: false })
+    a.naming.set("Journey")
+    tell(mut a, .Go { to: .Anytime })
+    is_step(mut a, before, .EditList)
+    let named = a.book.clone()
+    does(mut a, .Rename { id: i.trip, page: true })
+    a.naming.set("Voyage")
+    tell(mut a, .ListDelete { id: i.trip })
+    assert a.past.len() == 3 && a.past.next(false) == .Some(.DeleteList)
+    back(mut a)
+    assert a.book.list_name(i.trip) == "Voyage" && a.past.next(false) == .Some(.EditList)
+    back(mut a)
+    assert a.book.same(named)
+}
+
+test "a tag that is given while the name is typed is one step, and the name is the next" {
+    let (a, i) = start()
+    let tag = a.book.fresh_id()
+    a.book.tags.push(zonu.Tag { id: tag, name: "Errand" })
+    let before = a.book.clone()
+    does(mut a, .Rename { id: i.trip, page: false })
+    a.naming.set("Journey")
+    tell(mut a, .Tag { act: .Pick { owners: [] } })
+    does(mut a, .Name { go: false })
+    tell(mut a, .Tag { act: .Press { id: tag } })
+    assert a.name_at.is_some() && a.book.list_name(i.trip) == "Trip" && a.past.len() == 1
+    tell(mut a, .Popup { to: .None })
+    does(mut a, .Name { go: true })
+    assert a.past.len() == 2 && a.past.next(false) == .Some(.EditList)
+    back(mut a)
+    assert a.past.next(false) == .Some(.Tag) && a.book.list_name(i.trip) == "Trip"
+    back(mut a)
+    assert a.book.same(before)
+}
+
+test "the note of a project is one step for each visit, and a half word is in it" {
+    let (a, i) = start()
+    let before = a.book.clone()
+    tell(mut a, .Go { to: .List { id: i.trip } })
+    does(mut a, .Write)
+    for text in ["Pa", "ck"] { tell(mut a, .Note { act: .Type { text: text.clone() } }) }
+    assert a.past.next(false) == .Some(.Note) && a.past.len() == 1
+    tell(mut a, .Note { act: .Compose { text: "に", caret: 3 } })
+    tell(mut a, .Go { to: .Today })
+    assert a.book.lists[a.book.list_ix(i.trip) ?? 0].note == "Packに"
+    is_step(mut a, before, .Note)
+    // Another visit, and ⌘Z with nothing typed there yet: the paper says what the project does.
+    tell(mut a, .Go { to: .List { id: i.trip } })
+    does(mut a, .Write)
+    tell(mut a, .Note { act: .Undo })
+    assert a.book.same(before) && a.large_note() == .Some("") && a.can_redo()
+    tell(mut a, .Note { act: .Type { text: "Map" } })
+    tell(mut a, .Note { act: .Large { on: false } })
+    is_step(mut a, before, .Note)
+}
+
+test "what the header, the rows and the menus do with projects is one step each" {
+    let (base, i) = start()
+    let own = base.book.fresh_id()
+    base.book.tags.push(zonu.Tag { id: own, name: "Errand" })
+    let all: Vec<(zonu.Msg, zonu.What)> = [
+        (.Dates { act: .Put { what: .Project { id: i.attic }, change: .Start { to: .Some(.Someday) } } }, .When)
+        (.Project { act: .Put { ids: [i.attic], to: .Area { id: 0 } } }, .MoveProject)
+        (.Project { act: .Put { ids: [base.book.todos[0].id], to: .Area { id: 0 } } }, .Move)
+        (.Project { act: .Finish { ids: [i.trip], cancel: true } }, .CancelProject)
+        (.ListNudge { id: i.trip, down: false }, .Arrange)
+        (.DuplicateList { id: i.attic }, .CopyList)
+        (.ListDelete { id: i.attic }, .DeleteList)
+        (.FolderDelete { id: i.home }, .DeleteFolder)
+    ]
+    for (msg, what) in all {
+        let a = zonu.random.app(base.book)
+        tell(mut a, msg.clone())
+        is_step(mut a, base.book, what)
+    }
+    let a = zonu.random.app(base.book)
+    tell(mut a, .Tag { act: .Pick { owners: [.List { id: i.attic }] } })
+    tell(mut a, .Tag { act: .Press { id: own } })
+    tell(mut a, .Popup { to: .None })
+    is_step(mut a, base.book, .Tag)
+}
+
+test "a row of a project is finished, canceled and opened again under those names, and No is no step" {
+    let (a, i) = start()
+    let before = a.book.clone()
+    tell(mut a, .Go { to: .AllProjects })
+    tell(mut a, .Pick { id: i.attic, how: .One })
+    tell(mut a, .Act { what: .Done })
+    assert a.question.is_some()
+    does(mut a, .No)
+    assert a.book.same(before) && !a.can_undo()
+    tell(mut a, .Log { act: .Cancel })
+    does(mut a, .Yes { cancel: true })
+    is_step(mut a, before, .CancelProject)
+    let canceled = a.book.clone()
+    tell(mut a, .Go { to: .Logbook })
+    tell(mut a, .Pick { id: i.attic, how: .One })
+    tell(mut a, .Act { what: .Done })
+    is_step(mut a, canceled, .ReopenProject, 2)
+}
+
+test "a deleted area comes back between its neighbours, and the deletion has one number" {
+    let (a, i) = start()
+    a.deletions = zonu.Deletions.new(.Some(7))
+    let before = a.book.clone()
+    tell(mut a, .Go { to: .Area { id: i.home } })
+    does(mut a, .AskDelete { id: i.home })
+    does(mut a, .Yes { cancel: false })
+    assert a.book.trash.lists.len() == 1 && a.book.trash.lists[0].deletion.is_some()
+    is_step(mut a, before, .DeleteArea)
+    back(mut a)
+    assert a.book.order == before.order && [f.id for f in a.book.folders] == [i.home, i.work]
+}
