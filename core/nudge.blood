@@ -1,0 +1,83 @@
+/// ⌘↑ and ⌘↓: the picked to-dos one place up or down, wherever the order on the page is the order of the book.
+/// A to-do only passes others of its own list, so no list changes that nobody is looking at.
+namespace zonu
+
+/// Whether the rows here stand in an order of one's own, and not in that of their dates or of a search.
+pub fn App.can_nudge(a: zonu.App) -> bool {
+    a.query.is_empty() && a.place is .List { .. } | .Area { .. } | .Today | .Anytime | .Someday | .Starred | .Tomorrow | .Repeating
+}
+
+/// To-dos that stand together and where they go: right before `by`, or right behind it.
+struct Shift { block: Vec<u64>, by: u64, behind: bool }
+
+/// Moves `id`, and the other picked ones if it is picked, past the next row. In every group of the page those
+/// that are picked go together. At the end of a group they only close up. Returns what takes it back.
+pub fn App.nudge(mut a: zonu.App, id: u64, down: bool) -> zonu.Removed {
+    a.popup = .None
+    if !a.can_nudge() { return zonu.Removed { label: "" } }
+    let these = if a.is_picked(id) { zonu.set_of(a.picked) } else { zonu.set_of([id]) }
+    let index = Map.with_capacity<u64, u64>(a.book.todos.len())
+    for t in a.book.todos { index.insert(t.id, t.list) }
+    let shifts: Vec<Shift> = []
+    for s in a.sections() {
+        let i: u64 = 0
+        while i < s.ids.len() {
+            let list = index.lookup(s.ids[i])
+            let end = i + 1
+            while end < s.ids.len() && index.lookup(s.ids[end]) == list { end += 1 }
+            // A template, or what has just left the Inbox and stands below it.
+            let other = list.is_none() || a.place is .List { id: here } && list != .Some(here)
+            if !other { if shifted(s.ids[i..end], these, down) is .Some(x) { shifts.push(move x) } }
+            i = end
+        }
+    }
+    a.reveal_row = id
+    if shifts.is_empty() { return zonu.Removed { label: "" } }
+    a.hear(.Placed)
+    a.dirty = true
+    a.book.shift_all(shifts)
+}
+
+/// The step of those of `these` that are among `ids`. None when it would change nothing.
+priv fn shifted(ids: [u64], these: Set<u64>, down: bool) -> Option<Shift> {
+    let block = [x for x in ids if these.contains(x)]
+    let rest = [x for x in ids if !these.contains(x)]
+    if block.is_empty() || rest.is_empty() { return .None }
+    let (first, last) = (block[0], block[block.len() - 1])
+    let top = ids.find_index({ x => x == first }) ?? 0
+    let under = ids.len() - 1 - (ids.find_index({ x => x == last }) ?? 0)
+    let edge = if down { under == 0 } else { top == 0 }
+    // Already together at the end.
+    if edge && (if down { top } else { under }) == rest.len() { return .None }
+    if down {
+        .Some(Shift { block: move block, by: rest[rest.len() - 1 - (if edge { 0 } else { under - 1 })], behind: true })
+    } else {
+        .Some(Shift { block: move block, by: rest[if edge { 0 } else { top - 1 }], behind: false })
+    }
+}
+
+/// Moves every block in one pass over the book. No `by` is itself in a block.
+priv fn Book.shift_all(mut b: zonu.Book, shifts: [Shift]) -> zonu.Removed {
+    let r = zonu.Removed { label: "" }
+    let all: Vec<u64> = []
+    let at = Map.with_capacity<u64, u64>(shifts.len())
+    for i in 0..shifts.len() {
+        all.append_copy(shifts[i].block)
+        at.insert(shifts[i].by, i)
+    }
+    let taken = Map.with_capacity<u64, zonu.Todo>(all.len())
+    for t in move b.take_out(zonu.set_of(all), mut r.spots) { taken.insert(t.id, move t) }
+    let out = Vec.with_capacity<zonu.Todo>(b.todos.len() + all.len())
+    for t in move std.mem.take(mut b.todos) {
+        let by = at.lookup(t.id)
+        if by is .Some(i) && !shifts[i].behind { put_block(mut out, mut taken, shifts[i].block) }
+        out.push(move t)
+        if by is .Some(i) && shifts[i].behind { put_block(mut out, mut taken, shifts[i].block) }
+    }
+    b.todos = move out
+    r
+}
+
+priv fn put_block(mut out: Vec<zonu.Todo>, mut taken: Map<u64, zonu.Todo>, ids: [u64]) {
+    for id in ids { if taken.remove(id) is .Some(t) { out.push(move t) } }
+}
