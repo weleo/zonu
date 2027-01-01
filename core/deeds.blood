@@ -299,7 +299,7 @@ pub fn App.deed(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
         | .AddFocus { .. } | .DraftTag { .. } | .TagWalk { .. } | .Pick { .. } | .PickAll | .PickNone | .ClickBeside | .Still | .Open { .. }
         | .Walk { .. } | .RowStep { .. } | .Extend { .. } | .Close | .Settle { .. } | .SettleAll { .. } | .Risen { .. } | .ToastGone { .. }
         | .Trouble { .. } | .ShowDone | .DetailScroll { .. } | .Month { .. } | .ClockTidy | .StepDraft { .. } | .StepNext { .. } | .StepMove { .. }
-        | .Copy | .Paste | .Print | .Mail | .Share | .News { .. } | .Popup { .. } | .CopyLink | .Links { .. }
+        | .Copy | .Paste | .Print | .Mail | .Share | .News { .. } | .Popup { .. } | .CopyLink | .Links { .. } | .Sync { .. }
         | .Settings { .. } | .Updates { .. } | .Tab { .. } | .Visit { .. } | .NewList | .EditList { .. } | .Naming { .. } | .ListFolder { .. }
         | .ListNewFolder { .. } | .EditFolder { .. } | .Carry { .. } | .CarryFrom { .. } | .CarryCancel | .Creep | .DragMove { .. }
         | .DragOver { .. } | .Drop { .. } | .DragCancel | .Window { .. } => .Look
@@ -353,7 +353,8 @@ priv fn App.new_todo(a: zonu.App) -> u64 {
 /// The same as `deed`, but whatever is first written into a new to-do makes it, and is one step with that.
 priv fn App.deed_now(a: zonu.App, msg: zonu.Msg) -> zonu.Deed {
     let deed = a.deed(msg)
-    if deed is .Type { .. } && a.new_todo() != 0 { .Type { what: .Add, id: a.open } } else { deed }
+    // Who erases all that was in it and types on is still typing the same.
+    if deed is .Type { what, id } && a.new_todo() != 0 && !a.past.is_typing(what, id) { .Type { what: .Add, id: a.open } } else { deed }
 }
 
 // ---- The gate ----
@@ -407,11 +408,16 @@ fn App.end_turn(mut a: zonu.App, move t: zonu.Turn) {
         let made = t.draft != 0 && a.book.todo_ix(t.draft).is_some()
         news = match t.deed {
             .Do { what } => a.past.see(a.book, a.put_off, if made { .Add } else { what }, t.here)
-            .Type { .. } => a.past.type_on(mut a.book, a.put_off)
+            .Type { .. } => {
+                a.past.only_words(a.book)
+                a.past.type_on(mut a.book, a.put_off)
+            }
             // Words that were still being composed become part of the note when it closes. Anything else ends the run.
             .Look | .Leave => a.past.type_on(mut a.book, a.put_off) || a.past.finish(a.book, a.put_off) || a.past.see(a.book, a.put_off, if made { .Add } else { .Other }, t.here)
             .Own => {
                 a.past.own(a.book)
+                // Zonu changed a to-do by itself, in a way the history doesn't know. See "Known limits" in docs/architecture.md.
+                if !a.past.fits(a.book) { a.end_history() }
                 false
             }
             .Past => false
@@ -423,7 +429,9 @@ fn App.end_turn(mut a: zonu.App, move t: zonu.Turn) {
     }
     a.settle_fields()
     a.go_on_composing()
-    if a.past.typing() is .Some(r) && (t.ends || r.here.open != a.open || r.what is .Reminder && !(a.panel is .Remind)) {
+    // A title that was left has its tags and dates now.
+    let left = t.deed is .Look && a.dirty && !a.title.on
+    if a.past.typing() is .Some(r) && (t.ends || r.here.open != a.open || r.what is .Reminder && !(a.panel is .Remind) || r.what is .Title && left) {
         let _ = a.past.finish(a.book, a.put_off)
     }
     if news { a.drop_offer(t.seq) }
@@ -519,8 +527,9 @@ pub fn App.walk_past(mut a: zonu.App, act: zonu.PastAct) {
     if !a.is_place(a.place) { a.leave_for(if a.is_place(trace.here.place) { trace.here.place } else { .List { id: zonu.INBOX } }) }
     a.reread(shown)
     // It is there again, and so is what was written for it.
-    if !there && a.book.todo_ix(a.open).is_some() && a.comment_draft.is_empty() { a.comment_draft = a.card.unsent.lookup(a.open) ?? "" }
+    if !there && a.book.todo_ix(a.open).is_some() && a.comment_draft.is_empty() { a.comment_draft = a.card.take_unsent(a.open) }
     a.follow_tags(tags)
+    a.mend_drafts()
     // What was typed before is no reason any more to make tags of the words in it.
     if a.book.todo_ix(a.open) is .Some(i) { a.title.was = a.book.todos[i].title.clone() }
     a.keep_fresh()
@@ -538,6 +547,7 @@ priv fn App.is_place(a: zonu.App, p: zonu.Place) -> bool {
 /// along, and a to-do that is still there stays open.
 priv fn App.leave_for(mut a: zonu.App, to: zonu.Place) {
     let (draft, typed, star, plain, plan) = (std.mem.take(mut a.draft), a.draft_typed, a.draft_star, a.draft_plain, a.plan)
+    let labels = std.mem.take(mut a.draft_tags)
     let dates = std.mem.replace(mut a.draft_dates, zonu.Dates {})
     // The comment stays where it is. Closing the card puts it with the others that weren't sent, by the number of its to-do,
     // so it is there again as soon as that is: now, or when it is brought back.
@@ -546,6 +556,7 @@ priv fn App.leave_for(mut a: zonu.App, to: zonu.Place) {
     a.go(to)
     a.draft = move draft
     a.draft_typed = typed
+    a.draft_tags = move labels
     a.draft_star = star
     a.draft_plain = plain
     a.plan = plan
