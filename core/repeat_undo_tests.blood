@@ -1,0 +1,95 @@
+/// What undo and redo do with repeats. That every repeat command is one step is tried in core/undo_tests.blood as well.
+namespace zonu.repeat_undo_tests
+
+/// Thursday, 31 December 2026.
+const TODAY: i64 = 20818
+const NOW: i64 = 20818 * 1440 + 600
+
+fn tell(mut a: zonu.App, move msg: zonu.Msg) { zonu.app_tests.tell(mut a, move msg) }
+fn back(mut a: zonu.App) { tell(mut a, .Past { act: .Back }) }
+fn on(mut a: zonu.App) { tell(mut a, .Past { act: .On }) }
+
+/// "Bins" every day since today, and nothing to take back.
+fn bins() -> (zonu.App, u64) {
+    let b = zonu.Book.new()
+    let list = b.add_list("Home")
+    let id = b.add(zonu.Todo { id: 0, list, title: "Bins" })
+    let master = b.start_repeat(id, zonu.Repeat { every: .Day }, zonu.Rule {}, TODAY, TODAY, NOW) ?? 0
+    let a = zonu.App { book: move b, today: TODAY, minute: NOW }
+    tell(mut a, .Tick)
+    assert !a.can_undo()
+    (move a, master)
+}
+
+test "pause, resume and saving the dialog are one step each" {
+    let (a, id) = bins()
+    let books: Vec<zonu.Book> = [a.book.clone()]
+    tell(mut a, .Repeat { act: .Pause { id } })
+    books.push(a.book.clone())
+    assert a.past.len() == 1 && a.past.next(false) == .Some(.Repeat) && a.toast is .Some(t) && t.undo
+    tell(mut a, .Repeat { act: .Resume { id } })
+    books.push(a.book.clone())
+    assert a.past.len() == 2
+    tell(mut a, .Repeat { act: .Open { of: .Template { id } } })
+    tell(mut a, .Repeat { act: .Edit { edit: .N { n: 3 } } })
+    tell(mut a, .Repeat { act: .Edit { edit: .Deadline { on: true } } })
+    assert a.past.len() == 2 && !a.can_undo()
+    tell(mut a, .Repeat { act: .Save })
+    books.push(a.book.clone())
+    assert a.past.len() == 3 && a.past.next(false) == .Some(.Repeat)
+    assert a.book.series(id) is .Some(s) && s.repeat.n == 3
+    for k in [2u64, 1, 0] { back(mut a); assert a.book.same(books[k]) }
+    for k in 1..4u64 { on(mut a); assert a.book.same(books[k]) }
+}
+
+test "a repeat typed in a title belongs to the step of the title" {
+    for new in [false, true] {
+        let b = zonu.Book.new()
+        let list = b.add_list("Home")
+        let id = b.add(zonu.Todo { id: 0, list, title: "Water" })
+        let a = zonu.App { book: move b, today: TODAY, minute: NOW }
+        tell(mut a, .Go { to: .List { id: list } })
+        tell(mut a, .Star { id })
+        let before = a.book.clone()
+        if new { tell(mut a, .Card { act: .New }) } else { tell(mut a, .Open { id }) }
+        tell(mut a, .Title { act: .Focus { on: true } })
+        let n: u64 = if new { 0 } else { 5 }
+        tell(mut a, .Title { act: .Change { change: zonu.title.Change { op: .Type, anchor: 0, caret: n, text: "Plants every day" } } })
+        tell(mut a, .Title { act: .Focus { on: false } })
+        tell(mut a, .Close)
+        assert a.book.templates.todos.len() == 1 && a.past.len() == 2
+        let after = a.book.clone()
+        back(mut a)
+        assert a.book.same(before) && a.book.templates.todos.is_empty() && a.past.len() == 1
+        on(mut a)
+        assert a.book.same(after)
+    }
+}
+
+test "copies that a new day brings are no part of the next step, and end what was before" {
+    let (a, _) = bins()
+    let star = a.book.todos[0].id
+    tell(mut a, .Star { id: star })
+    assert a.can_undo()
+    a.today += 1
+    a.minute += 1440
+    // Without a tick in between, the next thing that is done finds them there already.
+    tell(mut a, .Star { id: star })
+    assert a.book.todos.len() == 2 && a.past.len() == 1
+    back(mut a)
+    assert a.book.todos.len() == 2 && a.book.todos.any({ t => t.id == star && t.starred }) && !a.can_undo()
+}
+
+test "undo in the list of templates lets go of one that isn't there any more" {
+    let (a, _) = bins()
+    let id = a.book.add(zonu.Todo { id: 0, list: a.book.lists[1].id, title: "Post" })
+    tell(mut a, .Repeat { act: .Open { of: .Todo { id } } })
+    tell(mut a, .Repeat { act: .Save })
+    let master = a.book.templates.todos[1].todo.id
+    tell(mut a, .Go { to: .Repeating })
+    tell(mut a, .Repeat { act: .Pick { id: master, more: false } })
+    back(mut a)
+    assert a.book.templates.todos.len() == 1 && a.repeats.picked.is_empty()
+    on(mut a)
+    assert a.book.templates.todos.len() == 2
+}

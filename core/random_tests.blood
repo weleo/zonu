@@ -28,6 +28,9 @@ fn Luck.repeat(mut l: Luck) -> zonu.Repeat {
     let every: [zonu.Every; 4] = [.Day, .Week, .Month, .Year]
     zonu.Repeat { every: every[l.to(4)], n: 1 + l.to(3) }
 }
+fn Luck.rule(mut l: Luck, k: u64) -> zonu.Rule {
+    zonu.Rule { from: if k % 2 == 1 { .Completion } else { .Schedule }, sets: if l.to(2) == 0 { .Deadline { early: l.to(4) } } else { .Start } }
+}
 fn Luck.more(mut l: Luck) -> Option<zonu.keep.More> { if l.to(6) == 0 { .Some(zonu.keep.More { text: ",\"later\":${l.to(99)}" }) } else { .None } }
 fn Luck.when(mut l: Luck) -> Option<zonu.When> {
     match l.to(5) {
@@ -126,6 +129,18 @@ pub fn book(seed: u64, n: u64 = 30) -> zonu.Book {
     // A finished project, with whatever is in it.
     assert b.named_list(b.lists[3].id)
     if seed % 2 == 1 { b.lists[3].set_state(.Done { at: NOW - 20 }) }
+    // Series of every kind, with the copies that have come so far.
+    let open = [t.id for t in b.todos if !t.is_done() && t.more.is_none()]
+    for k in 0..std.num.min(5, open.len()) { let _ = b.start_repeat(open[k], l.repeat(), l.rule(k), TODAY - 4 + l.to(12).to_i64(), TODAY, NOW) }
+    let project = [x.id for x in b.lists if x.loose.is_none() && x.id != zonu.INBOX && x.done_at.is_none() && x.more.is_none()]
+    if !project.is_empty() { let _ = b.start_project_repeat(project[0], l.repeat(), l.rule(seed), TODAY - 2, TODAY, NOW) }
+    let masters = [x.todo.id for x in b.templates.todos if x.series().is_some()]
+    if masters.len() > 2 {
+        b.pause([masters[0]])
+        b.trash_templates([masters[1]], NOW)
+    }
+    b.mend()
+    let _ = b.repeat_until(TODAY, NOW, Set.new<u64>())
     b.mend()
     b
 }
@@ -343,9 +358,11 @@ fn projects(b: zonu.Book, mut l: Luck) -> Vec<Edit> {
         if p.remind is .Some(at) { for act in [zonu.NoticeAct.Tomorrow, .Later { minutes: 15 }, .Done] { all.push(([], .Notice { id: p.id, at, created: p.created ?? 0, act })) } }
     }
     for f in b.folders { if (try b.before_area_delete(f.id)) is .Ok(_) { all.push(([project(.AskDelete { id: f.id })], project(.Yes { cancel: false }))) } }
+    // One that repeats can't become a project, nor one with something a project has no place for.
+    let plain = [t.id for t in b.todos if !t.is_done() && !t.starred && t.template.is_none() && t.repeat.is_none() && t.next == 0 && t.files.is_empty() && t.comments.is_empty() && t.more.is_none()]
+    if !plain.is_empty() { all.push(([], project(.Convert { id: plain[l.to(plain.len())] }))) }
     for t in b.todos {
         if l.to(4) != 0 { continue }
-        all.push(([], project(.Convert { id: t.id })))
         all.push(([.Go { to: .List { id: t.list } }, .Pick { id: t.id, how: .One }], project(.Duplicate)))
         all.push(([project(.Move { ids: [t.id], projects: false })], project(.MoveTo { at: l.to(9) })))
         all.push(([project(.Move { ids: [t.id], projects: false }), project(.MoveQuery { text: "Somewhere new" })], project(.MoveTo { at: 0 })))
@@ -392,9 +409,18 @@ pub fn edits(a: zonu.App, mut l: Luck) -> Vec<Edit> {
             .DropOn { id, list, moved: 0 }, .File { act: .Add { todo: id, paths: ["/tmp/new ${l.to(99)}.pdf"] } }
         ] { out.push(Edit { first: [], msg: m.clone() }) }
         for m in [
-            zonu.Msg.DropOn { id, list: 0, moved: l.to(9).to_i64() - 4 }, .Sort { by: .Name }, .Repeat { repeat: .Some(l.repeat()) }
-            .Repeat { repeat: .None }, .Remind { at: .Some(NOW + l.to(600).to_i64()) }, .Remind { at: .None }, .Panel { to: .Remind }, .Card { act: .Begin { what: .Remind } }
+            zonu.Msg.DropOn { id, list: 0, moved: l.to(9).to_i64() - 4 }, .Sort { by: .Name }, .Repeat { act: .StopLegacy { id } }
+            .Remind { at: .Some(NOW + l.to(600).to_i64()) }, .Remind { at: .None }, .Panel { to: .Remind }, .Card { act: .Begin { what: .Remind } }
         ] { out.push(Edit { first: there.clone(), msg: m.clone() }) }
+        // The dialog, from the card.
+        for more in [false, true] {
+            let first = there.clone()
+            first.push(.Repeat { act: .Open { of: .Todo { id } } })
+            if more { first.push(.Repeat { act: .Edit { edit: .N { n: 4 } } }) }
+            out.push(Edit { first: move first, msg: .Repeat { act: .Save } })
+        }
+        // A repeat that is typed makes a template when the title is left.
+        out.push(Edit { first: there.clone(), msg: typing(.Paste, 0, t.title.len(), "$word every week") })
         out.append_move(writing(t, there, word))
         out.append_move(dating(a, id, [x.id for x in b.todos if x.id == id || l.to(3) == 0], if own.is_empty() { 0 } else { own[l.to(own.len())] }, mut l))
         for r in b.todos {
@@ -414,6 +440,7 @@ pub fn edits(a: zonu.App, mut l: Luck) -> Vec<Edit> {
         said.push(.CommentDraft { text: word.clone() })
         out.push(Edit { first: move said, msg: .CommentAdd })
     }
+    out.append_move(repeating(b, mut l))
     // Parts of to-dos: of any that has some.
     for t in b.todos {
         if l.to(4) != 0 { continue }
@@ -465,6 +492,34 @@ pub fn edits(a: zonu.App, mut l: Luck) -> Vec<Edit> {
     out
 }
 
+/// Everything that can be done to a template, to-dos that repeat as before there were any, and a new one from the dialog.
+fn repeating(b: zonu.Book, mut l: Luck) -> Vec<Edit> {
+    let out: Vec<Edit> = []
+    let ids = [x.todo.id for x in b.templates.todos if x.series().is_some()]
+    for x in b.templates.lists { if x.series().is_some() { ids.push(x.it.list.id) } }
+    for id in ids {
+        let all: Vec<zonu.RepeatAct> = [.Pause { id }, .Resume { id }, .Stop { id }, .Delete { id }, .PutBack { id }, .Next { id }]
+        for act in all { out.push(Edit { first: [.Go { to: .Repeating }], msg: .Repeat { act } }) }
+        let open: Vec<zonu.Msg> = [.Go { to: .Repeating }, .Repeat { act: .Open { of: .Template { id } } }]
+        let changed = open.clone()
+        changed.push(.Repeat { act: .Edit { edit: .Ends { ends: .After { left: 1 + l.to(5) } } } })
+        out.push(Edit { first: move changed, msg: .Repeat { act: .Save } })
+        // Only the next one moves, or all of them.
+        for only in [false, true] {
+            let moved = open.clone()
+            moved.push(.Repeat { act: .Edit { edit: .Day { day: TODAY + 3 + l.to(40).to_i64() } } })
+            moved.push(.Repeat { act: .Save })
+            if b.series(id) is .Some(s) && s.next.is_some() { out.push(Edit { first: move moved, msg: .Repeat { act: .Answer { only } } }) }
+        }
+    }
+    for t in b.todos {
+        if t.repeat.is_none() || t.is_done() { continue }
+        out.push(Edit { first: [.Go { to: .List { id: t.list } }, .Open { id: t.id }], msg: .Repeat { act: .StopLegacy { id: t.id } } })
+    }
+    out.push(Edit { first: [.Go { to: .Anytime }, .Repeat { act: .New }], name: l.word(), msg: .Repeat { act: .Save } })
+    out
+}
+
 /// Things that change what is saved and are no steps.
 pub fn others(a: zonu.App, mut l: Luck) -> Vec<zonu.Msg> {
     let out: Vec<zonu.Msg> = [.Tick, .AddOnTop, .StarOnTop, .Notify, .Side { hidden: l.to(2) == 0 }, .Scene { scene: l.to(4) }, .Badge { what: .Due }, .Sound { ring: .Done }, .Appearance { act: .Size { to: 2 } }, .Appearance { act: .Week { start: .Some(6) } }]
@@ -486,7 +541,7 @@ pub fn looks(a: zonu.App, mut l: Luck) -> Vec<zonu.Msg> {
         .Go { to: if list == zonu.INBOX || b.named_list(list) { .List { id: list } } else { .Anytime } }, .Go { to: .Today }, .Go { to: .Trash }, .Search { text: word.clone() }, .Search { text: "" }
         .FocusAdd, .Blur, .AddFocus { on: true }, .AddFocus { on: false }, .Draft { text: "$word tomorrow" }, .Draft { text: "" }, .DraftStar, .PlanCancel, .Cycle { back: true }, .Escape
         .PickAll, .PickNone, .ClickBeside, .Still, .Walk { down: true }, .Extend { down: true }, .Close, .ShowDone, .DetailScroll { down: true }, .Month { by: 1 }, .ClockTidy
-        .Panel { to: .Due }, .Panel { to: .None }, .ToastGone { seq: a.seq }, .Window { open: true }, .Creep, .CarryCancel, .DragCancel, .NewList, .EditList { id: list }, .Copy, .Tab { to: .General }
+        .Panel { to: .None }, .Repeat { act: .Ask }, .Repeat { act: .New }, .Repeat { act: .Edit { edit: .N { n: 3 } } }, .ToastGone { seq: a.seq }, .Window { open: true }, .Creep, .CarryCancel, .DragCancel, .NewList, .EditList { id: list }, .Copy, .Tab { to: .General }
         picker(.Call { kind: .When }), picker(.Call { kind: .Deadline }), picker(.Open { kind: .When, what: .Draft }), picker(.Day { day: TODAY + 3 })
         .Title { act: .Focus { on: true } }, .Title { act: .Finish }, .Title { act: .Place { anchor: 0, caret: 0, late: false } }, .Title { act: .Focus { on: false } }
         .Note { act: .Focus { on: true } }, .Note { act: .All }, .Note { act: .Go { to: 0, late: false, extend: false, column: .None } }, .Note { act: .Copy }, .Note { act: .Leave }
@@ -506,6 +561,7 @@ pub fn looks(a: zonu.App, mut l: Luck) -> Vec<zonu.Msg> {
         out.push(.Search { text: "#${t.name}" })
     }
     for x in b.trashed() { out.push(.Log { act: .Look { id: x.id } }) }
+    for x in b.templates.todos { let id = x.todo.id; for act in [zonu.RepeatAct.Pick { id, more: true }, .Last { id }] { out.push(.Repeat { act }) } }
     if b.named_list(list) { out.push(.Log { act: .Project { id: list } }) }
     for t in b.todos {
         if l.to(4) != 0 { continue }

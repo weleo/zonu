@@ -95,6 +95,8 @@ The file can hold these, but Zonu doesn't show most of them yet. In a to-do, lis
 | To-do | `heading` | The `id` of its heading, which is in the same list |
 | To-do, list | `rule` | What a repeat says beyond `repeat`, see below |
 | To-do, list | `template` | The `id` of the template it was made from |
+| To-do, list | `made_for` | The day by the rule that a template made it for, also if it starts earlier or was moved. Counts only with `template` |
+| To-do, list | `follows` | With a rule that counts after completion: the `id` of the copy that had to be finished for this one to come. Counts only with `template` |
 | To-do | `fresh` | `"Yes"`: it came into Today by itself and nobody has looked at it yet |
 | Subtask | `canceled` | `"Yes"`, with `done` set as well |
 | List | `note`, `due`, `remind`, `reminded`, `created`, `done_at`, `repeat` | As in a to-do. `reminded` is `"Yes"` or missing. `done_at` says when a project was finished |

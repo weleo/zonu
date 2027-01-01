@@ -60,15 +60,18 @@ pub fn Place.includes_project(place: zonu.Place, project: zonu.List, today: i64)
     }
 }
 
-/// Use only dates already in the book. Calculating more occurrences belongs to repeat rules.
-fn Place.includes_template(place: zonu.Place, x: zonu.TodoTemplate, today: i64) -> bool {
-    if x.trashed.is_some() { return false }
+/// The templates that `place` shows beside its to-dos. Those of a finished project give nothing and are only in Repeating.
+fn Book.templates_in(b: zonu.Book, place: zonu.Place, today: i64) -> Vec<u64> {
     match place {
-        .Repeating => true
-        .Deadlines => x.todo.due.is_some()
-        .Tomorrow => x.next == .Some(today + 1) || x.todo.due == .Some(today + 1)
+        .Repeating => {
+            let out = [x.todo.id for x in b.templates.todos if x.trashed is .None]
+            for x in b.templates.lists { if x.trashed is .None { out.push(x.it.list.id) } }
+            out
+        }
+        .Deadlines => [x.template for x in b.project_deadlines(today)]
+        .Tomorrow => [x.template for x in b.project_upcoming(today, today + 1, 1)]
         .List { .. } | .Area { .. } | .Today | .Upcoming | .Anytime | .Someday | .Logbook |
-        .Trash | .Starred | .AllProjects | .LaterProjects | .LoggedProjects => false
+        .Trash | .Starred | .AllProjects | .LaterProjects | .LoggedProjects => []
     }
 }
 
@@ -144,9 +147,7 @@ priv fn dated(a: zonu.App, shelf: zonu.Shelf) -> Vec<zonu.Section> {
         rows.push((day, t.id))
     }
     if a.place is .Deadlines {
-        for x in a.book.templates.todos {
-            if a.place.includes_template(x, a.today) { rows.push((x.todo.due ?? 0, x.todo.id)) }
-        }
+        for x in a.book.project_deadlines(a.today) { rows.push((x.turn.due ?? 0, x.template)) }
     }
     rows.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering => x.0.cmp(y.0) })
     let out: Vec<zonu.Section> = []
@@ -176,9 +177,10 @@ fn App.all_sections(a: zonu.App) -> Vec<zonu.Section> {
         .Anytime | .Someday | .Area { .. } | .Starred => by_list(a, shelf)
         .Upcoming | .Deadlines => dated(a, shelf)
         .Logbook | .LoggedProjects => a.log_sections(shelf)
-        .Repeating | .Tomorrow => {
+        .Repeating => zonu.repeat_list.sections(a)
+        .Tomorrow => {
             let out = by_list(a, shelf)
-            let ids = [x.todo.id for x in a.book.templates.todos if a.place.includes_template(x, a.today)]
+            let ids = a.book.templates_in(.Tomorrow, a.today)
             if !ids.is_empty() { out.push(zonu.Section { title: a.lang.place(.Repeating), ids: move ids }) }
             out
         }
@@ -189,6 +191,9 @@ fn App.all_sections(a: zonu.App) -> Vec<zonu.Section> {
                 let x = a.book.trash.lists[row.ix]
                 out.push(zonu.Section { title: x.it.list.name.clone(), ids: [t.id for t in x.it.todos] })
             }
+            let again = [x.todo.id for x in a.book.templates.todos if x.trashed is .Some(_)]
+            for x in a.book.templates.lists { if x.trashed is .Some(_) { again.push(x.it.list.id) } }
+            out.append_move(group(a.lang.place(.Repeating), move again))
             out
         }
         .AllProjects | .LaterProjects => []
@@ -260,8 +265,8 @@ pub fn Book.at_source(b: zonu.Book, source: zonu.Source) -> view zonu.Todo {
 
 pub fn App.has_detached(a: zonu.App) -> bool {
     if !a.query.is_empty() { return false }
-    if a.place is .Trash { return !a.book.trash.todos.is_empty() || !a.book.trash.lists.is_empty() }
-    a.place is .Repeating | .Tomorrow | .Deadlines && a.book.templates.todos.any({ x => a.place.includes_template(x, a.today) })
+    if a.place is .Trash { return !a.book.trash.todos.is_empty() || !a.book.trash.lists.is_empty() || a.book.templates.any({ x => x is .Some(_) }) }
+    !a.book.templates_in(a.place, a.today).is_empty()
 }
 
 /// Only live rows take keyboard actions. Copy, print and mail still see whole sections.
@@ -273,5 +278,6 @@ fn App.selectable(a: zonu.App) -> Vec<u64> {
     if !a.has_detached() { return a.visible() }
     if a.place is .Trash { return [] }
     let templates = zonu.set_of([x.todo.id for x in a.book.templates.todos])
+    for x in a.book.templates.lists { templates.insert(x.it.list.id) }
     [id for id in a.visible() if !templates.contains(id)]
 }

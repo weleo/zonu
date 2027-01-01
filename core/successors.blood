@@ -1,0 +1,185 @@
+/// After completion one copy follows another: finishing the first makes the second come. So when the first is open again,
+/// because somebody took its deletion back or unticked it, the second one has to go. Otherwise there would be two.
+///
+/// Each copy says which one it follows. Two devices that finish the same copy offline know by that that they made the
+/// same next one, whatever day it was (sync/successors.blood).
+namespace zonu
+
+/// Where a copy stands in its chain.
+@derive(Copy, Eq, Show)
+struct Link {
+    id: u64
+    follows: Option<u64> = .None
+    created: i64 = 0
+    is_open: bool = false
+}
+
+/// The copy that the next one will follow: the newest that nothing follows yet. While one is still open none does, and what
+/// comes then was asked for.
+fn Copies.last_finished(c: Copies) -> Option<u64> {
+    if c.is_open { return .None }
+    let followed = set_of([x.follows ?? 0 for x in c.links])
+    let best: Option<zonu.Link> = .None
+    for x in c.links {
+        if followed.contains(x.id) || best is .Some(y) && (y.created, y.id) > (x.created, x.id) { continue }
+        best = .Some(x)
+    }
+    if best is .Some(x) { .Some(x.id) } else { .None }
+}
+
+/// The open ones that came only because of one that is open again.
+priv fn Copies.extra(c: Copies) -> Vec<u64> {
+    let open = [x for x in c.links if x.is_open]
+    if open.len() < 2 { return [] }
+    let at = Map.new<u64, u64>()
+    for i in 0..c.links.len() { at.insert(c.links[i].id, i) }
+    let out: Vec<u64> = []
+    for x in open {
+        let id = x.follows
+        let is_extra = false
+        // Damaged links could go round in a circle.
+        for _ in 0..c.links.len() {
+            let .Some(before) = id else { break }
+            let .Some(i) = at.lookup(before) else {
+                // One in between was deleted for good. Then age tells which of the two came first.
+                is_extra = open.any({ y => (y.created, y.id) < (x.created, x.id) })
+                break
+            }
+            if c.links[i].is_open && before != x.id { is_extra = true; break }
+            id = c.links[i].follows
+        }
+        if is_extra { out.push(x.id) }
+    }
+    out
+}
+
+/// Takes back the copies that are there too early. One that somebody has worked on stays, as an ordinary to-do or project.
+/// Whether there were any.
+fn Book.take_back_extra(mut b: zonu.Book, y: Tally, mut came: zonu.Came) -> bool {
+    let extra = Set.new<u64>()
+    for c in y.all { for id in c.extra() { extra.insert(id) } }
+    if extra.is_empty() { return false }
+    for i in 0..b.todos.len() {
+        let t = b.todos[i]
+        if !extra.contains(t.id) || t.template is .None { continue }
+        if b.master(t.template ?? 0) is .Some(.Todo { at }) && b.templates.todos[at].gave(t) { came.gone.push(t.id) } else { b.todos[i].detach() }
+    }
+    for i in 0..b.lists.len() {
+        let l = b.lists[i]
+        if !extra.contains(l.id) || l.template is .None { continue }
+        if b.master(l.template ?? 0) is .Some(.List { at }) && b.templates.lists[at].gave(b.whole(l)) { came.gone.push(l.id) } else { b.lists[i].detach() }
+    }
+    came.changed = true
+    if came.gone.is_empty() { return true }
+    let gone = set_of(came.gone)
+    b.todos.retain { t => !gone.contains(t.id) && !gone.contains(t.list) }
+    b.headings.retain { h => !gone.contains(h.list) }
+    b.lists.retain { l => !gone.contains(l.id) }
+    b.today.retain { id => !gone.contains(id) }
+    b.settle()
+    true
+}
+
+/// Leaves its template and goes on as an ordinary one.
+fn Todo.detach(mut t: zonu.Todo) {
+    t.template = .None
+    t.made_for = .None
+    t.follows = .None
+}
+
+fn List.detach(mut l: zonu.List) {
+    l.template = .None
+    l.made_for = .None
+    l.follows = .None
+}
+
+priv fn Book.whole(b: zonu.Book, l: zonu.List) -> zonu.Whole {
+    zonu.Whole { list: l.clone(), headings: [h.clone() for h in b.headings if h.list == l.id], todos: [t.clone() for t in b.todos if t.list == l.id] }
+}
+
+// ---- Whether somebody has worked on a copy ----
+
+/// Without what the app gives each copy by itself: numbers, links, dates and marks.
+priv fn Todo.bare(mut t: zonu.Todo) {
+    t.detach()
+    t.id = 0
+    t.next = 0
+    t.made = ""
+    t.created = 0
+    t.when = .None
+    t.due = .None
+    t.remind = .None
+    t.reminded = false
+    t.fresh = .None
+    for s in mut t.steps { s.id = 0 }
+    for f in mut t.files { f.id = 0 }
+}
+
+/// Whether dates are still those of the turn that a copy was made for. A date that a person set also leaves `changed`.
+priv fn is_turn(s: Option<zonu.repeat.Series>, day: Option<i64>, when: Option<zonu.When>, due: Option<i64>) -> bool {
+    let .Some(x) = s else { return false }
+    let (.Some(made), .Some(.Day { day: start, evening: false })) = (day, when) else { return false }
+    start <= made && (if x.rule.sets is .Start { due is .None } else { due is .Some(d) && d <= made })
+}
+
+/// Whether `t` is as the template gave it. If the template has changed since, that isn't known and it counts as different.
+priv fn TodoTemplate.gave(x: zonu.TodoTemplate, t: zonu.Todo) -> bool {
+    if !is_turn(x.series(), t.made_for, t.when, t.due) || !same_time(t.remind, x.todo.remind) { return false }
+    let (was, now) = (x.todo.clone(), t.clone())
+    was.strip()
+    was.bare()
+    now.bare()
+    // The app leaves out a heading that is gone.
+    if now.heading is .None { was.heading = .None }
+    was == now
+}
+
+priv fn same_time(x: Option<i64>, y: Option<i64>) -> bool {
+    match (x, y) { (.Some(a), .Some(b)) => (a - b) % 1440 == 0, (.None, .None) => true, _ => false }
+}
+
+priv fn ListTemplate.gave(x: zonu.ListTemplate, w: zonu.Whole) -> bool {
+    if !is_turn(x.series(), w.list.made_for, w.list.when, w.list.due) || !same_time(w.list.remind, x.it.list.remind) { return false }
+    let (was, now) = (x.it.clone(), w.clone())
+    for t in mut was.todos { t.strip() }
+    was.list.set_state(.Open)
+    was.list.changed = .None
+    was.bare()
+    now.bare()
+    was == now
+}
+
+priv fn Whole.bare(mut w: zonu.Whole) {
+    w.list.detach()
+    w.list.id = 0
+    w.list.repeat = .None
+    w.list.rule = .None
+    w.list.created = .None
+    w.list.when = .None
+    w.list.due = .None
+    w.list.remind = .None
+    w.list.reminded = .None
+    let at = Map.new<u64, u64>()
+    for h in mut w.headings {
+        at.insert(h.id, at.len() + 1)
+        h.id = 0
+        h.list = 0
+    }
+    for t in mut w.todos {
+        // A date would be somebody's: nothing in a repeating project comes with one.
+        let own = t.when is .Some(_) || t.due is .Some(_) || t.remind is .Some(_)
+        t.bare()
+        t.list = 0
+        if t.heading is .Some(h) { t.heading = at.lookup(h) }
+        if own { t.changed = .Some(0) }
+    }
+}
+
+/// Before templates a to-do repeated by its deadline. Keep that day when stopping the repeat. False if it doesn't repeat so.
+fn Book.stop_legacy(mut b: zonu.Book, id: u64) -> bool {
+    let .Some(i) = b.todo_ix(id) else { return false }
+    let t = b.todos[i]
+    if t.is_done() || t.template.is_some() || t.due.is_none() || t.repeat.is_none() { return false }
+    b.todos[i].once()
+    true
+}

@@ -98,7 +98,7 @@ take an action back, and nothing else may do so.
 in the middle of the history and never passes behind it. Something that erases for good, or whose source is gone afterwards, is a
 `Deed.Final`. It ends the history with `App.end_history`, which is the one call for that: steps in both directions, the copy of the book, what
 is being typed, the offer in the toast, and comments kept for something that is gone. Code that changes the book for good without a message
-calls it itself. Today only Empty Trash does this, and only if it erased something.
+calls it itself. Today only Empty Trash does this, if it erased something, and a new day, if it brings copies of repeating to-dos.
 
 **Before each step the gate looks whether the book is still what the last step left.** If not, something changed it behind the history, and the
 history ends there instead of taking that into the next step. With 10,000 to-dos this takes 0.3 to 0.4 ms for each step, and nothing for a letter, a
@@ -130,6 +130,9 @@ Not covered: what is being composed in a search or a date, which isn't saved any
   Today by itself stay as they are by now. Saying yes to such a mark is a step.
 - Log Completed is a step, by hand or by a script. What the clock or the setting sends to the Logbook is none, and undo doesn't bring it back.
   The repeat that completing makes belongs to the completing.
+- Saving the Repeat dialog, pausing, resuming, stopping, deleting a template and putting it back is one step each, with the copies that come or go
+  at once. A repeat typed in a title belongs to the step of the title (`History.take_all`).
+- Copies that a new day brings are no step. They come before anything else is done on that day (`App.begin_repeats`) and end the history if there are any.
 - What is called looking leaves the book alone. `tell` in `core/app_tests.blood` checks that for every message a test sends, except for words that
   were already being composed and `#words` that become tags: those must be steps. It doesn't check messages that are steps, the clock, or settings.
 - Nothing tidies the book between undo and redo. A new to-do that is empty because of undo stays until redo or a person changes that.

@@ -1,0 +1,643 @@
+/// Repeats: a template says when, and gives a copy each time. The template is never done itself and stands in no list. A
+/// copy is an ordinary to-do or project that knows its template, and changing one leaves the other alone.
+///
+/// `Book.repeat_until` makes the copies that have come due, and is safe to call as often as one likes. To-dos that repeat
+/// by themselves, as in 0.3.0, have no template and are none of its business.
+namespace zonu
+
+/// So many copies of one template are made in one go. More than that aren't missed days but a clock that is wrong.
+pub const MOST_MISSED: u64 = 365
+
+pub fn TodoTemplate.series(x: zonu.TodoTemplate) -> Option<zonu.repeat.Series> {
+    .Some(zonu.repeat.Series { repeat: x.todo.repeat?, rule: x.todo.rule.clone() ?? zonu.Rule {}, next: x.next })
+}
+
+pub fn ListTemplate.series(x: zonu.ListTemplate) -> Option<zonu.repeat.Series> {
+    .Some(zonu.repeat.Series { repeat: x.it.list.repeat?, rule: x.it.list.rule.clone() ?? zonu.Rule {}, next: x.next })
+}
+
+/// Whether there is one of which `keep` holds: it is told when a template went into the Trash.
+pub fn Templates.any(all: zonu.Templates, keep: (Option<i64>) -> bool) -> bool { all.todos.any({ x => keep(x.trashed) }) || all.lists.any({ x => keep(x.trashed) }) }
+
+pub fn TodoTemplate.set_series(mut x: zonu.TodoTemplate, move s: zonu.repeat.Series) {
+    let zonu.repeat.Series { repeat, rule, next } = move s
+    x.todo.repeat = .Some(repeat)
+    x.todo.rule = .Some(move rule)
+    x.next = next
+}
+
+pub fn ListTemplate.set_series(mut x: zonu.ListTemplate, move s: zonu.repeat.Series) {
+    let zonu.repeat.Series { repeat, rule, next } = move s
+    x.it.list.repeat = .Some(repeat)
+    x.it.list.rule = .Some(move rule)
+    x.next = next
+}
+
+/// A template by its place among those of to-dos, or among those of projects.
+@derive(Copy, Eq, Show)
+pub enum Master { Todo { at: u64 }, List { at: u64 } }
+
+pub fn Book.master(b: zonu.Book, id: u64) -> Option<zonu.Master> {
+    if b.templates.todos.find_index({ x => x.todo.id == id }) is .Some(at) { return .Some(.Todo { at }) }
+    if b.templates.lists.find_index({ x => x.it.list.id == id }) is .Some(at) { return .Some(.List { at }) }
+    .None
+}
+
+pub fn Book.series(b: zonu.Book, id: u64) -> Option<zonu.repeat.Series> {
+    match b.master(id)? {
+        .Todo { at } => b.templates.todos[at].series()
+        .List { at } => b.templates.lists[at].series()
+    }
+}
+
+pub fn Book.set_series(mut b: zonu.Book, id: u64, move s: zonu.repeat.Series) {
+    match b.master(id) {
+        .Some(.Todo { at }) => b.templates.todos[at].set_series(move s)
+        .Some(.List { at }) => b.templates.lists[at].set_series(move s)
+        .None => {}
+    }
+}
+
+// ---- What a copy is ----
+
+/// When the reminder of a template rings on `day`: only its time counts.
+priv fn ringing(remind: Option<i64>, day: i64) -> Option<i64> {
+    if remind is .Some(m) { .Some(day * 1440 + (m % 1440 + 1440) % 1440) } else { .None }
+}
+
+/// A newly scheduled reminder in the past counts as delivered. One due this minute can still ring.
+priv fn Todo.come(mut t: zonu.Todo, template: u64, turn: zonu.repeat.Turn, minute: i64) {
+    t.once()
+    t.next = 0
+    t.made = ""
+    let evening = t.when is .Some(.Day { day, evening: true }) && day == turn.start
+    t.template = .Some(template)
+    t.made_for = .Some(turn.day)
+    t.follows = .None
+    t.when = .Some(.Day { day: turn.start, evening })
+    t.due = turn.due
+    t.remind = ringing(t.remind, turn.start)
+    t.reminded = t.remind is .Some(at) && at < minute
+}
+
+priv fn List.come(mut l: zonu.List, template: u64, turn: zonu.repeat.Turn, minute: i64) {
+    l.repeat = .None
+    l.rule = .None
+    l.template = .Some(template)
+    l.made_for = .Some(turn.day)
+    l.follows = .None
+    l.when = .Some(.Day { day: turn.start })
+    l.due = turn.due
+    l.remind = ringing(l.remind, turn.start)
+    l.reminded = if l.remind is .Some(at) && at < minute { .Some(.Yes) } else { .None }
+}
+
+/// Takes away what belongs to one time only. Subtasks and files keep their numbers from one to the next, as in any series:
+/// they only have to be unique within a to-do, and sync knows by them which is which.
+priv fn Todo.start_over(mut t: zonu.Todo) {
+    t.set_state(.Open)
+    t.comments = []
+    t.next = 0
+    t.made = ""
+    t.changed = .None
+    t.fresh = .None
+    t.reminded = false
+    for s in mut t.steps {
+        s.done = false
+        s.canceled = .None
+    }
+}
+
+/// What a to-do in a repeating project can't have goes: dates, a repeat of its own, and being finished.
+pub fn Todo.strip(mut t: zonu.Todo) {
+    t.start_over()
+    t.once()
+    t.when = .None
+    t.due = .None
+    t.remind = .None
+    t.template = .None
+    t.made_for = .None
+    t.follows = .None
+}
+
+/// Whether `strip` would take something that somebody put there.
+pub fn Todo.has_extras(t: zonu.Todo) -> bool {
+    t.is_done() || t.when is .Some(_) || t.due is .Some(_) || t.remind is .Some(_) || t.repeat is .Some(_) || !t.comments.is_empty() || t.steps.any({ s => s.done })
+}
+
+/// The copy for `turn`, still without a number. Two devices with the same template make the same.
+pub fn TodoTemplate.give(x: zonu.TodoTemplate, turn: zonu.repeat.Turn, today: i64, minute: i64) -> zonu.Todo {
+    let t = x.todo.clone()
+    t.start_over()
+    t.come(x.todo.id, turn, minute)
+    t.id = 0
+    t.created = minute
+    if turn.start <= today { t.fresh = .Some(.Yes) }
+    t
+}
+
+/// The same for a project. Its numbers follow each other: the project, its headings and its to-dos, each in their order.
+/// Sync knows by that which is which.
+pub fn ListTemplate.give(x: zonu.ListTemplate, turn: zonu.repeat.Turn, today: i64, minute: i64, mut next_id: u64) -> zonu.Whole {
+    let w = x.it.clone()
+    w.list.id = next_id
+    next_id += 1
+    w.list.set_state(.Open)
+    w.list.changed = .None
+    w.list.created = .Some(minute)
+    w.list.come(x.it.list.id, turn, minute)
+    let under = Map.new<u64, u64>()
+    for h in mut w.headings {
+        under.insert(h.id, next_id)
+        h.id = next_id
+        next_id += 1
+        h.list = w.list.id
+        h.archived = .None
+    }
+    for t in mut w.todos {
+        t.strip()
+        t.id = next_id
+        next_id += 1
+        t.list = w.list.id
+        t.created = minute
+        if t.heading is .Some(h) { t.heading = under.lookup(h) }
+    }
+    w
+}
+
+// ---- As the days go by ----
+
+/// What came of `Book.repeat_until`.
+@derive(Eq)
+pub struct Came {
+    /// The new copies.
+    pub todos: Vec<u64> = []
+    pub lists: Vec<u64> = []
+    /// Copies that were taken back, see core/successors.blood.
+    pub gone: Vec<u64> = []
+    /// Whether anything in the book is different.
+    pub changed: bool = false
+    /// Templates that had more to make up for than anybody misses. The rest waits, so that a clock that is years ahead
+    /// doesn't use the series up.
+    pub held: Vec<u64> = []
+}
+
+/// The copies of one template that there are.
+struct Copies {
+    /// The days of the rule they were made for.
+    days: Set<i64> = Set.new<i64>()
+    is_open: bool = false
+    /// The minute in which the last one was finished or thrown away.
+    ended: Option<i64> = .None
+    /// Which one came after which. Only kept for a template that waits for completion.
+    links: Vec<zonu.Link> = []
+    is_chain: bool = false
+}
+
+/// Of every template, by its number.
+struct Tally {
+    at: Map<u64, u64> = Map.new<u64, u64>()
+    all: Vec<Copies> = []
+}
+
+priv fn Tally.note(mut y: Tally, template: Option<u64>, day: Option<i64>, ended: Option<i64>, link: zonu.Link) {
+    let .Some(id) = template else { return }
+    let .Some(i) = y.at.lookup(id) else { return }
+    if y.all[i].is_chain { y.all[i].links.push(zonu.Link { is_open: ended is .None, ..link }) }
+    if day is .Some(d) { y.all[i].days.insert(d) }
+    match ended {
+        .None => y.all[i].is_open = true
+        .Some(at) => y.all[i].ended = .Some(std.num.max(y.all[i].ended ?? at, at))
+    }
+}
+
+priv fn Todo.chained(t: zonu.Todo) -> zonu.Link { zonu.Link { id: t.id, follows: t.follows, created: t.created } }
+
+priv fn List.chained(l: zonu.List) -> zonu.Link { zonu.Link { id: l.id, follows: l.follows, created: l.created ?? 0 } }
+
+priv fn chains(rule: Option<zonu.Rule>) -> bool { rule is .Some(r) && r.from is .Completion }
+
+/// Copies in the Trash count as finished in the moment they were thrown away, unless they were before.
+priv fn Book.copies_of_all(b: zonu.Book) -> Tally {
+    let y = Tally {}
+    for x in b.templates.todos { y.at.insert(x.todo.id, y.all.len()); y.all.push(Copies { is_chain: chains(x.todo.rule) }) }
+    for x in b.templates.lists { y.at.insert(x.it.list.id, y.all.len()); y.all.push(Copies { is_chain: chains(x.it.list.rule) }) }
+    for t in b.todos { y.note(t.template, t.made_for, t.done_at, t.chained()) }
+    for l in b.lists { y.note(l.template, l.made_for, l.done_at, l.chained()) }
+    for x in b.trash.todos { y.note(x.todo.template, x.todo.made_for, .Some(std.num.min(x.todo.done_at ?? x.at, x.at)), x.todo.chained()) }
+    for x in b.trash.lists {
+        y.note(x.it.list.template, x.it.list.made_for, .Some(std.num.min(x.it.list.done_at ?? x.at, x.at)), x.it.list.chained())
+        for t in x.it.todos { y.note(t.template, t.made_for, .Some(std.num.min(t.done_at ?? x.at, x.at)), t.chained()) }
+    }
+    y
+}
+
+/// A turn whose day no other copy has. By the schedule a day comes only once, and whoever has its copy needs no other. But
+/// after completion the next one can fall on the very same day, so it goes by the first day that is still free.
+priv fn free(s: zonu.repeat.Series, turn: zonu.repeat.Turn, mut c: Copies) -> Option<zonu.repeat.Turn> {
+    let day = turn.day
+    if s.rule.from is .Completion { while c.days.contains(day) { day += 1 } }
+    if c.days.insert(day) { .Some(zonu.repeat.Turn { day, ..turn }) } else { .None }
+}
+
+/// Goes on to today and returns the turns that need a copy. True if there were too many.
+priv fn come_round(mut s: zonu.repeat.Series, mut c: Copies, today: i64, importing: bool) -> (Vec<zonu.repeat.Turn>, bool) {
+    let out: Vec<zonu.repeat.Turn> = []
+    while s.turn() is .Some(t) && t.start <= today {
+        // Also skip old days after an exception moved from years ago to today.
+        if importing && t.start < today {
+            if s.rule.from is .Completion { s.pick_up(today) } else { s.skip_to(today + s.early()) }
+            if s.next != .Some(t.start) { continue }
+        }
+        if out.len() == MOST_MISSED { return (move out, true) }
+        let made = free(s, t, mut c)
+        let _ = s.step(made.is_some())
+        if made is .Some(turn) { out.push(turn) }
+    }
+    (move out, false)
+}
+
+/// After completion the next one is known as soon as nothing is left to complete, and not before. That follows from the
+/// copies alone. So it holds however one was finished, reopened or thrown away, here or on another device.
+priv fn wait(mut s: zonu.repeat.Series, c: Copies, today: i64) {
+    if !(s.rule.from is .Completion) { return }
+    if c.is_open {
+        s.next = .None
+        s.rule.moved = .None
+    } else if s.next is .None {
+        s.finished(if c.ended is .Some(at) { std.num.min(at / 1440, today) } else { today }, today)
+    }
+}
+
+/// Where the copies of a template go.
+@derive(Copy)
+priv enum Home { Here, Away, Gone }
+
+/// Nothing comes in a project that is finished or in the Trash. When it is back, the days in between are over.
+priv fn Book.home(b: zonu.Book, list: u64) -> Home {
+    if b.list_ix(list) is .Some(i) { return if b.lists[i].done_at is .Some(_) { .Away } else { .Here } }
+    if b.trash.lists.any({ x => x.it.list.id == list }) { .Away } else { .Gone }
+}
+
+priv fn may_change(s: Option<zonu.repeat.Series>, today: i64) -> bool {
+    s is .Some(x) && (x.rule.from is .Completion || x.next is .Some(d) && d <= today)
+}
+
+/// Makes the copies that are due by `today`, one for each day of a schedule that was missed, and looks after those that wait
+/// for completion. `held` are templates to leave alone, see `Came.held`.
+pub fn Book.repeat_until(mut b: zonu.Book, today: i64, minute: i64, held: Set<u64>, importing: bool = false) -> zonu.Came {
+    let came = zonu.Came {}
+    if !b.templates.todos.any({ x => x.trashed is .None && may_change(x.series(), today) }) &&
+        !b.templates.lists.any({ x => x.trashed is .None && may_change(x.series(), today) }) { return came }
+    let y = b.copies_of_all()
+    if b.take_back_extra(y, mut came) { y = b.copies_of_all() }
+    let new: Vec<zonu.Todo> = []
+    let todos = std.mem.take(mut b.templates.todos)
+    for x in mut todos {
+        let id = x.todo.id
+        if x.trashed is .Some(_) || held.contains(id) { continue }
+        let .Some(s) = x.series() else { continue }
+        let .Some(i) = y.at.lookup(id) else { continue }
+        let home = b.home(x.todo.list)
+        if home is .Gone || x.todo.list == INBOX {
+            x.todo.list = b.loose_list(0, .En)
+            x.todo.heading = .None
+            came.changed = true
+        }
+        let was = s.clone()
+        wait(mut s, y.all[i], today)
+        if s.rule.paused || home is .Away { s.skip_to(today) } else {
+            let (turns, more) = come_round(mut s, mut y.all[i], today, importing)
+            if more { came.held.push(id) }
+            for turn in turns {
+                let t = x.give(turn, today, minute)
+                t.id = b.fresh_id()
+                t.follows = y.all[i].last_finished()
+                b.fit(mut t)
+                came.todos.push(t.id)
+                new.push(move t)
+            }
+        }
+        if s != was {
+            x.set_series(move s)
+            came.changed = true
+        }
+    }
+    b.templates.todos = move todos
+    b.add_copies(move new)
+    let lists = std.mem.take(mut b.templates.lists)
+    for x in mut lists {
+        let id = x.it.list.id
+        if x.trashed is .Some(_) || held.contains(id) { continue }
+        let .Some(s) = x.series() else { continue }
+        let .Some(i) = y.at.lookup(id) else { continue }
+        let was = s.clone()
+        wait(mut s, y.all[i], today)
+        if s.rule.paused { s.skip_to(today) } else {
+            let (turns, more) = come_round(mut s, mut y.all[i], today, importing)
+            if more { came.held.push(id) }
+            for turn in turns {
+                let w = x.give(turn, today, minute, mut b.next_id)
+                w.list.follows = y.all[i].last_finished()
+                came.lists.push(b.add_whole(move w))
+            }
+        }
+        if s != was {
+            x.set_series(move s)
+            came.changed = true
+        }
+    }
+    b.templates.lists = move lists
+    if !came.lists.is_empty() { b.settle() }
+    came.changed = came.changed || !came.todos.is_empty() || !came.lists.is_empty()
+    came
+}
+
+/// The heading of a template may have gone, or was put away.
+priv fn Book.fit(b: zonu.Book, mut t: zonu.Todo) {
+    if t.heading is .Some(h) && !(b.heading_ix(h) is .Some(i) && b.headings[i].list == t.list && b.headings[i].archived is .None) { t.heading = .None }
+}
+
+priv fn Todo.starts(t: zonu.Todo) -> i64 { if t.when is .Some(.Day { day, .. }) { day } else { 0 } }
+
+/// Puts new copies where new to-dos go, as if each had been added on its day.
+priv fn Book.add_copies(mut b: zonu.Book, move new: Vec<zonu.Todo>) {
+    if new.is_empty() { return }
+    new.sort_by({ (x: zonu.Todo, y: zonu.Todo) -> Ordering => if x.starts() == y.starts() { x.id.cmp(y.id) } else { x.starts().cmp(y.starts()) } })
+    if b.prefs.add_on_top {
+        let out = Vec.with_capacity<zonu.Todo>(new.len() + b.todos.len())
+        while (try new.pop()) is .Ok(t) { out.push(move t) }
+        out.append_move(move std.mem.take(mut b.todos))
+        b.todos = move out
+    } else { b.todos.append_move(move new) }
+}
+
+/// Adds a project with everything in it at the end of its folder. The caller settles the sidebar.
+priv fn Book.add_whole(mut b: zonu.Book, move w: zonu.Whole) -> u64 {
+    let zonu.Whole { list, headings, todos } = move w
+    let id = list.id
+    if b.folder_ix(list.folder) is .None { list.folder = 0 }
+    b.lists.push(move list)
+    b.headings.append_move(move headings)
+    b.todos.append_move(move todos)
+    id
+}
+
+// ---- What a person does ----
+
+/// Makes a to-do repeat, starting on `day` of the rule. It becomes the first copy itself, so that nothing about it is lost,
+/// and a template like it gives those that follow. That also takes over a to-do that repeated by itself. Returns the
+/// number of the template, or nothing if this one can't repeat.
+pub fn Book.start_repeat(mut b: zonu.Book, id: u64, repeat: zonu.Repeat, move rule: zonu.Rule, day: i64, today: i64, minute: i64) -> Option<u64> {
+    let i = b.todo_ix(id)?
+    if b.todos[i].is_done() || b.todos[i].template is .Some(_) { return .None }
+    let s = zonu.repeat.begin(repeat, move rule, day)
+    if s.rule.from is .Completion { s.not_before(today) }
+    let turn = s.step()?
+    // What has a day has left the Inbox.
+    if b.todos[i].list == INBOX {
+        let list = b.loose_list(0, .En)
+        b.todos[i].list = list
+        b.todos[i].heading = .None
+    }
+    let t = b.todos[i].clone()
+    t.strip()
+    t.remind = b.todos[i].remind
+    t.id = b.fresh_id()
+    let template = t.id
+    let x = zonu.TodoTemplate { todo: move t }
+    x.set_series(move s)
+    b.templates.todos.push(move x)
+    let (rings, rang) = (b.todos[i].remind, b.todos[i].reminded)
+    b.todos[i].come(template, turn, minute)
+    // One that has rung doesn't ring again unless it moved.
+    if rang && b.todos[i].remind == rings { b.todos[i].reminded = true }
+    b.todos[i].changed = .Some(minute)
+    .Some(template)
+}
+
+/// The same for a project. Its to-dos are in the template without what `Todo.strip` takes, and stay as they are in the
+/// project. What was canceled doesn't come again, nor do the earlier ones of a series in it.
+pub fn Book.start_project_repeat(mut b: zonu.Book, id: u64, repeat: zonu.Repeat, move rule: zonu.Rule, day: i64, today: i64, minute: i64) -> Option<u64> {
+    let i = b.list_ix(id)?
+    if id == INBOX || b.lists[i].loose is .Some(_) || b.lists[i].done_at is .Some(_) || b.lists[i].template is .Some(_) { return .None }
+    let s = zonu.repeat.begin(repeat, move rule, day)
+    if s.rule.from is .Completion { s.not_before(today) }
+    let turn = s.step()?
+    let list = b.lists[i].clone()
+    list.when = .None
+    list.due = .None
+    list.changed = .None
+    list.reminded = .None
+    list.id = b.fresh_id()
+    let template = list.id
+    let under = Map.new<u64, u64>()
+    let headings = [h.clone() for h in b.headings if h.list == id && h.archived is .None]
+    for h in mut headings {
+        let was = h.id
+        h.id = b.fresh_id()
+        h.list = template
+        under.insert(was, h.id)
+    }
+    let todos = [t.clone() for t in b.todos if t.list == id && t.canceled is .None && !(t.is_done() && (t.next != 0 || t.template is .Some(_)))]
+    for t in mut todos {
+        t.strip()
+        t.id = b.fresh_id()
+        t.list = template
+        if t.heading is .Some(h) { t.heading = under.lookup(h) }
+    }
+    let x = zonu.ListTemplate { it: zonu.Whole { list: move list, headings: move headings, todos: move todos } }
+    x.set_series(move s)
+    b.templates.lists.push(move x)
+    let (rings, rang) = (b.lists[i].remind, b.lists[i].reminded)
+    b.lists[i].come(template, turn, minute)
+    if rang.is_some() && b.lists[i].remind == rings { b.lists[i].reminded = rang }
+    b.lists[i].changed = .Some(minute)
+    .Some(template)
+}
+
+pub fn Book.pause(mut b: zonu.Book, ids: [u64]) {
+    for id in ids { if b.series(id) is .Some(s) {
+        s.rule.paused = true
+        b.set_series(id, move s)
+    } }
+}
+
+/// Goes on with the first day that isn't over. What would have come during the pause doesn't.
+pub fn Book.resume(mut b: zonu.Book, ids: [u64], today: i64, minute: i64 = 0) {
+    for id in ids { b.pick_up_template(id, today, minute, true) }
+}
+
+/// A copy put off while paused may now be behind later turns. Give it its own date as the dialog
+/// would have done, then skip the turns that fell during the pause.
+priv fn Book.pick_up_template(mut b: zonu.Book, id: u64, today: i64, minute: i64, resume: bool) {
+    let .Some(s) = b.series(id) else { return }
+    if resume { s.rule.paused = false }
+    s.pick_up(today)
+    if s.rule.moved.is_some() && s.next is .Some(start) && s.overtakes(start) {
+        b.set_series(id, s.clone())
+        if b.next_copy(id, today, if minute == 0 { today * 1440 } else { minute }) is .Some(_) && b.series(id) is .Some(rest) {
+            rest.pick_up(today)
+            s = move rest
+        }
+    }
+    b.set_series(id, move s)
+}
+
+/// Ends the repeating. The copies stay, as ordinary to-dos and projects. Also what emptying the Trash does.
+pub fn Book.stop_repeat(mut b: zonu.Book, ids: [u64]) {
+    let these = set_of(ids)
+    b.templates.todos.retain { x => !these.contains(x.todo.id) }
+    b.templates.lists.retain { x => !these.contains(x.it.list.id) }
+    for t in mut b.todos { t.part_from(these) }
+    for l in mut b.lists { l.part_from(these) }
+    for x in mut b.trash.todos { x.todo.part_from(these) }
+    for x in mut b.trash.lists {
+        x.it.list.part_from(these)
+        for t in mut x.it.todos { t.part_from(these) }
+    }
+}
+
+priv fn Todo.part_from(mut t: zonu.Todo, these: Set<u64>) {
+    if !(t.template is .Some(id) && these.contains(id)) { return }
+    t.detach()
+}
+
+priv fn List.part_from(mut l: zonu.List, these: Set<u64>) {
+    if !(l.template is .Some(id) && these.contains(id)) { return }
+    l.detach()
+}
+
+/// Puts templates in the Trash. Their copies stay and still know them, in case they come back. False if none went.
+pub fn Book.trash_templates(mut b: zonu.Book, ids: [u64], minute: i64) -> bool {
+    let went = false
+    for id in ids {
+        match b.master(id) {
+            .Some(.Todo { at }) if b.templates.todos[at].trashed.is_none() => b.templates.todos[at].trashed = .Some(minute)
+            .Some(.List { at }) if b.templates.lists[at].trashed.is_none() => b.templates.lists[at].trashed = .Some(minute)
+            _ => continue
+        }
+        went = true
+    }
+    went
+}
+
+/// Takes templates out of the Trash. As after a pause, nothing is made up for.
+pub fn Book.restore_templates(mut b: zonu.Book, ids: [u64], today: i64, minute: i64 = 0) {
+    for id in ids {
+        match b.master(id) {
+            .Some(.Todo { at }) => b.templates.todos[at].trashed = .None
+            .Some(.List { at }) => b.templates.lists[at].trashed = .None
+            .None => {}
+        }
+        b.pick_up_template(id, today, minute, false)
+    }
+}
+
+/// Makes the next copy now, so that it can be prepared, and returns its number. If the series waits for a copy to be
+/// completed, the new one counts from today.
+pub fn Book.next_copy(mut b: zonu.Book, id: u64, today: i64, minute: i64) -> Option<u64> { b.copy_now(id, .None, today, minute) }
+
+/// The same with a start of its own, for one that was put off behind others. The series goes on without it.
+fn Book.copy_now(mut b: zonu.Book, id: u64, start: Option<i64>, today: i64, minute: i64) -> Option<u64> {
+    let m = b.master(id)?
+    let s = b.series(id)?
+    if s.next is .None && s.rule.from is .Completion { s.finished(today, today) }
+    let y = b.copies_of_all()
+    let c = y.at.lookup(id)?
+    let turn = zonu.repeat.Turn { day: 0, start: 0 }
+    loop {
+        let made = free(s, s.turn()?, mut y.all[c])
+        let _ = s.step(made.is_some())
+        if made is .Some(x) { turn = x; break }
+    }
+    if start is .Some(at) { turn = zonu.repeat.Turn { day: turn.day, start: at, due: if turn.due is .Some(_) { .Some(at + s.early()) } else { .None } } }
+    let made: u64 = 0
+    match m {
+        .Todo { at } => {
+            if b.templates.todos[at].trashed is .Some(_) || !(b.home(b.templates.todos[at].todo.list) is .Here) { return .None }
+            let t = b.templates.todos[at].give(turn, today, minute)
+            made = b.fresh_id()
+            t.id = made
+            // It is there because somebody asked for it.
+            t.fresh = .None
+            t.follows = y.all[c].last_finished()
+            b.fit(mut t)
+            b.add_copies([move t])
+        }
+        .List { at } => {
+            if b.templates.lists[at].trashed is .Some(_) { return .None }
+            let w = b.templates.lists[at].give(turn, today, minute, mut b.next_id)
+            w.list.follows = y.all[c].last_finished()
+            made = b.add_whole(move w)
+            b.settle()
+        }
+    }
+    b.set_series(id, move s)
+    .Some(made)
+}
+
+/// The last copy that a template gave and that isn't in the Trash: a to-do or a project, as the template is.
+pub fn Book.last_copy(b: zonu.Book, id: u64) -> Option<u64> {
+    let best: Option<(i64, u64)> = .None
+    for t in b.todos { if t.template == .Some(id) { best = later(best, t.made_for, t.id) } }
+    for l in b.lists { if l.template == .Some(id) { best = later(best, l.made_for, l.id) } }
+    if best is .Some((_, copy)) { .Some(copy) } else { .None }
+}
+
+priv fn later(best: Option<(i64, u64)>, day: Option<i64>, id: u64) -> Option<(i64, u64)> {
+    let this = (day ?? std.i64.MIN, id)
+    if best is .Some(x) && (x.0 > this.0 || x.0 == this.0 && x.1 > this.1) { best } else { .Some(this) }
+}
+
+// ---- What is still to come ----
+
+/// A copy that isn't there yet.
+@derive(Copy, Eq, Show)
+pub struct Ahead {
+    pub template: u64
+    pub turn: zonu.repeat.Turn
+}
+
+/// What will start after `today` and by `to`, soonest first and at most `most` of each template. For Upcoming and Tomorrow.
+pub fn Book.project_upcoming(b: zonu.Book, today: i64, to: i64, most: u64) -> Vec<zonu.Ahead> {
+    let out: Vec<zonu.Ahead> = []
+    if most == 0 || b.templates.todos.is_empty() && b.templates.lists.is_empty() { return out }
+    // Ordinary past copies cannot collide with a future day. Only build the index for exceptions
+    // and copies made ahead of time, including any already put in the Trash.
+    let y = if b.may_overlap(today) { b.copies_of_all() } else { Tally {} }
+    for x in b.templates.todos { if x.trashed is .None && b.home(x.todo.list) is .Here { project(mut out, x.todo.id, x.series(), today, to, most, y) } }
+    for x in b.templates.lists { if x.trashed is .None { project(mut out, x.it.list.id, x.series(), today, to, most, y) } }
+    out.sort_by({ (x: zonu.Ahead, y: zonu.Ahead) -> Ordering => if x.turn.start == y.turn.start { x.template.cmp(y.template) } else { x.turn.start.cmp(y.turn.start) } })
+    out
+}
+
+priv fn Book.may_overlap(b: zonu.Book, today: i64) -> bool {
+    b.templates.todos.any({ x => x.todo.rule is .Some(r) && r.moved.is_some() }) ||
+        b.templates.lists.any({ x => x.it.list.rule is .Some(r) && r.moved.is_some() }) ||
+        b.todos.any({ t => t.made_for is .Some(d) && d > today }) ||
+        b.lists.any({ l => l.made_for is .Some(d) && d > today }) ||
+        b.trash.todos.any({ x => x.todo.made_for is .Some(d) && d > today }) ||
+        b.trash.lists.any({ x => x.it.list.made_for is .Some(d) && d > today || x.it.todos.any({ t => t.made_for is .Some(d) && d > today }) })
+}
+
+priv fn project(mut out: Vec<zonu.Ahead>, template: u64, s: Option<zonu.repeat.Series>, today: i64, to: i64, most: u64, y: Tally) {
+    let .Some(x) = s else { return }
+    if x.rule.paused { return }
+    let at = y.at.lookup(template)
+    let series = x.clone()
+    let first = out.len()
+    while out.len() - first < most && series.turn() is .Some(turn) && turn.start <= to {
+        if turn.start <= today { break }
+        let taken = at is .Some(i) && series.rule.from is .Schedule && y.all[i].days.contains(turn.day)
+        if !taken { out.push(zonu.Ahead { template, turn }) }
+        let _ = series.step(!taken)
+    }
+}
+
+/// The next deadline of each template that sets one, soonest first. For Deadlines.
+pub fn Book.project_deadlines(b: zonu.Book, today: i64) -> Vec<zonu.Ahead> {
+    let out = [x for x in b.project_upcoming(today, FAR, 1) if x.turn.due is .Some(_)]
+    out.sort_by({ (x: zonu.Ahead, y: zonu.Ahead) -> Ordering => (x.turn.due ?? 0).cmp(y.turn.due ?? 0) })
+    out
+}

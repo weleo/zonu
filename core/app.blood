@@ -53,6 +53,10 @@ pub enum Popup {
     EditList
     Step { id: u64, x: f32, y: f32 }
     EditFolder { id: u64 }
+    /// The Repeat dialog, the question it may ask, and the menu of a template. See core/repeats.blood.
+    Repeat
+    RepeatHow
+    Template { id: u64, x: f32, y: f32 }
     /// The tag picker. See core/tagging.blood.
     Tags
     /// All tags to filter by, where the bar has no room for them.
@@ -66,7 +70,7 @@ pub enum Popup {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { None, Due, Remind }
+pub enum Panel { None, Remind }
 
 /// The list being made (`id` 0) or changed in the dialog. Its name is in `App.naming`.
 @derive(Eq)
@@ -172,6 +176,7 @@ pub struct App {
     pub draft_plain: bool = false
     /// Set by hand in the calendar of the add bar. See core/draft.blood.
     pub plan: Option<zonu.Plan> = .None
+    pub repeats: zonu.RepeatDesk = zonu.RepeatDesk {}
     /// The plan as it was when the calendar opened, for Cancel.
     pub plan_was: zonu.PlanWas = zonu.PlanWas {}
     /// The start chosen for it, apart from the plan.
@@ -391,7 +396,7 @@ pub enum Msg {
     /// Turns the calendar by this many months, or back to today's with 0.
     Month { by: i64 }
     Due { id: u64, day: Option<i64> }
-    Repeat { repeat: Option<zonu.Repeat> }
+    Repeat { act: zonu.RepeatAct }
     Remind { at: Option<i64> }
     RemindDay { day: i64 }
     /// A quarter of an hour earlier or later.
@@ -552,7 +557,7 @@ pub fn App.now(a: zonu.App) -> zonu.dates.Now { zonu.dates.Now { minute: a.minut
 
 pub fn App.draft_parsed(a: zonu.App) -> zonu.quick.Parsed {
     if a.draft_plain { return zonu.quick.Parsed { title: a.draft.trim().clone() } }
-    zonu.quick.parse(a.draft, a.now())
+    zonu.quick.parse(a.draft, a.now(), true)
 }
 
 /// Rows can be dragged into a new order only where the order is theirs: in their own list.
@@ -568,6 +573,7 @@ pub fn App.say(mut a: zonu.App, move text: str, offer: zonu.Offer, mut cmds: ui.
 }
 
 fn App.show(mut a: zonu.App, id: u64) {
+    if id != 0 { a.repeats.picked = [] }
     // A link or script can refresh the open to-do in the middle of a word.
     let typing = id == a.open && a.title.on
     if id != a.open { a.leave_title(); a.card_layout.reset_height() }
@@ -640,7 +646,6 @@ fn App.put_new(mut a: zonu.App, move p: zonu.quick.Parsed, starred: bool, place:
     let id = a.book.add(move t)
     let at = if a.book.prefs.add_on_top { 0u64 } else { a.book.todos.len() - 1 }
     a.book.place_new(at, place, a.today, a.lang)
-    if p.repeat is .Some(r) { a.book.set_repeat(id, .Some(r), a.today) }
     let _ = a.book.adopt_words(id)
     a.start_new(id, start)
     a.let_in(id)
@@ -656,7 +661,11 @@ priv fn App.add(mut a: zonu.App) {
     let p = a.draft_parsed()
     if p.title.is_empty() { return }
     let plan = a.draft_plan()
-    a.put_new(zonu.quick.Parsed { title: move p.title, due: plan.due, repeat: plan.repeat, remind: plan.remind }, a.draft_star, a.place, std.mem.replace(mut a.draft_dates, zonu.Dates {}), std.mem.take(mut a.draft_tags))
+    let on = a.draft_on()
+    let start = std.mem.replace(mut a.draft_dates, zonu.Dates {})
+    let id = a.put_new(zonu.quick.Parsed { title: move p.title, due: plan.due, remind: plan.remind }, a.draft_star, a.place, start.clone(), std.mem.take(mut a.draft_tags))
+    // The start that was chosen counts for this one, even if it isn't a day or comes after the deadline.
+    if a.repeat_typed(id, plan.repeat, move on, plan.due, start.when) is .Some(_) { a.start_new(id, start) }
     a.draft = ""
     a.draft_typed = false
     a.draft_star = false
@@ -695,6 +704,7 @@ priv fn App.save_list(mut a: zonu.App) {
 pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
     // The day that began meanwhile is the clock's doing, and no part of what comes now.
     if a.arrived != .Some(a.today) { a.arrivals(); a.saw_today(); a.entry_midnight() }
+    if !a.in_turn { a.begin_repeats() }
     if !a.in_turn && a.is_deleting(msg) { a.write_last(mut cmds) }
     // The history looks at the book without an empty new to-do, which is only in there while a message is handled.
     let turn = a.begin_turn(msg)
@@ -706,10 +716,17 @@ pub fn App.update(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Ms
     let (typing, composing) = (a.title.on, !a.title.marked.is_empty())
     a.respond(move msg, mut cmds)
     if typing && !a.title.on { a.leave_title(composing) }
+    a.bring_repeats()
+    if a.said_repeats() is .Some(text) { a.say(text.clone(), .None, mut cmds) }
     zonu.card_view.follow_dates(mut a, rows, mut cmds)
     if !inner { a.finish_card() }
     if a.dirty || !(a.popup is .Travel) { a.travel.words = .None }
-    if move turn is .Some(t) { a.end_turn(move t) }
+    if move turn is .Some(t) {
+        // After undo the book is one from before. What a later day brings to that isn't what redo knows.
+        let late = t.deed is .Past | .Own
+        a.end_turn(move t)
+        if a.repeats_came() && late { a.end_history() }
+    }
 }
 
 priv fn App.respond(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.Msg>) {
@@ -806,7 +823,8 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
                 a.popup = .None
             } else if a.open != 0 {
                 zonu.card_view.escape(mut a, mut cmds)
-            } else if !a.picked.is_empty() {
+            } else if !a.picked.is_empty() || !a.repeats.picked.is_empty() {
+                a.repeats.picked = []
                 a.picked = []
                 cmds.focus(ui.Id.none())
             } else if !a.query.is_empty() {
@@ -870,8 +888,8 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
             a.set_aside()
             a.pick_all()
         }
-        .PickNone => a.picked = []
-        .ClickBeside => if a.open != 0 { zonu.card_view.act(mut a, .Commit, mut cmds) } else { a.picked = [] }
+        .PickNone => { a.picked = []; a.repeats.picked = [] }
+        .ClickBeside => if a.open != 0 { zonu.card_view.act(mut a, .Commit, mut cmds) } else { a.picked = []; a.repeats.picked = [] }
         .Still => {}
         .Act { what: .Due { day } } => a.deadline(a.targets(), day, mut cmds)
         .Act { what } => a.act(a.targets(), what, mut cmds)
@@ -937,11 +955,7 @@ priv fn App.handle(mut a: zonu.App, move msg: zonu.Msg, mut cmds: ui.Cmds<zonu.M
         .Month { by } if a.popup is .Dates { .. } => { let _ = a.date_act(.Scroll { by: by.to_f32(), button: true }) }
         .Month { by } => a.month = if by == 0 { zonu.dates.first_of_month(a.today) } else { zonu.dates.add_months(a.month, by, 0) }
         .Due { id, day } => a.deadline([id], day, mut cmds)
-        .Repeat { repeat } => {
-            a.book.set_repeat(a.open, repeat, a.today)
-            a.hear(.Placed)
-            a.dirty = true
-        }
+        .Repeat { act } => a.repeat_act(act, mut cmds)
         .Remind { at } => {
             a.remind_at(at)
             a.hear(.Placed)
